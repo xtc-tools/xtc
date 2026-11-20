@@ -5,18 +5,18 @@ help:
 	@echo "  make check           # run all acceptance tests (all targets below)"
 	@echo "    make check-format  # run all format checks tests"
 	@echo "    make check-type    # run all type checks tests"
-	@echo "    make check-dependencies # check that pyproject.toml is up to date
+	@echo "    make check-dependencies # check that pyproject.toml is up to date"
 	@echo "    make check-lit     # run all lit checks for binary target"
 	@echo "    make check-lit-c   # run all lit checks for C target"
 	@echo "    make check-lit-nvgpu # run all lit checks for NVGPU target"
 	@echo "    make check-lit-tvm-cuda # run lit checks for TVM CUDA tests (requires a GPU)"
 	@echo "    make check-pytest  # run all pytest tests"
 	@echo "    make check-banwords # run banned words checks"
-	@echo "    make check-tutorials # run tutorials checks
+	@echo "    make check-tutorials # run tutorials checks"
 	@echo "  make format          # apply formatting (warning: change files in place)"
 	@echo "    make format-license # add licenses"
 	@echo "    make format-ruff   # format python files with ruff"
-	@echo "  make dependencies    # update pyproject.toml dependencies from dependencies.toml
+	@echo "  make dependencies    # update pyproject.toml dependencies from dependencies.toml"
 	@echo "  make wheel           # install build tools, build and check distributions"
 	@echo "  make pages           # build the documentation site"
 	@echo "  make agents          # create AGENTS.md"
