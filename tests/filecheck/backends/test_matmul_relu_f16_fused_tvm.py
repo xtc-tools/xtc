@@ -80,13 +80,15 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  O = sch.get_sblock("C")
 # CHECK-NEXT:  i, j, k, = sch.get_loops(O)
 # CHECK-NEXT:  O_cast = sch.get_sblock("C_cast")
-# CHECK-NEXT:  O_F0 = sch.get_consumers(O_cast)[0]
+# CHECK-NEXT:  O_F0 = sch.get_sblock("relu")
 # CHECK-NEXT:  i, i1, = sch.split(i, factors=[None, 2])
 # CHECK-NEXT:  j, j1, = sch.split(j, factors=[None, 16])
 # CHECK-NEXT:  k, k1, = sch.split(k, factors=[None, 64])
 # CHECK-NEXT:  sch.reorder(i, i1, j, j1, k, k1)
 # CHECK-NEXT:  sch.reverse_compute_at(O_cast, j)
-# CHECK-NEXT:  sch.reverse_compute_at(O_F0, j)
+# CHECK-NEXT:  sch.reverse_compute_at(O_F0, j, preserve_unit_loops=True)
+# CHECK-NEXT:  *_, relu_i, relu_j1, = sch.get_loops(O_F0)
+# CHECK-NEXT:  sch.reorder(relu_j1, relu_i)
 # CHECK-NEXT:  sch = decompose_reduction_initializers(sch)
 # CHECK-NEXT:  
 # CHECK-NEXT:  # from tvm.script import ir as I
@@ -124,10 +126,10 @@ print(f"CODE: {res}")
 # CHECK-NEXT:                      T.reads(C[v_i, v_j])
 # CHECK-NEXT:                      T.writes(C_cast[v_i, v_j])
 # CHECK-NEXT:                      C_cast[v_i, v_j] = T.Cast("float16", C[v_i, v_j])
-# CHECK-NEXT:              for ax0 in range(16):
+# CHECK-NEXT:              for ax1, ax0 in T.grid(16, 1):
 # CHECK-NEXT:                  with T.sblock("relu"):
-# CHECK-NEXT:                      v_i = T.axis.spatial(4, i_0 * 2 + i_1)
-# CHECK-NEXT:                      v_j = T.axis.spatial(32, j_0 * 16 + ax0)
+# CHECK-NEXT:                      v_i = T.axis.spatial(4, i_0 * 2 + i_1 + ax0)
+# CHECK-NEXT:                      v_j = T.axis.spatial(32, j_0 * 16 + ax1)
 # CHECK-NEXT:                      T.reads(C_cast[v_i, v_j])
 # CHECK-NEXT:                      T.writes(relu[v_i, v_j])
 # CHECK-NEXT:                      relu[v_i, v_j] = T.max(T.float16(0.0), C_cast[v_i, v_j])
