@@ -159,6 +159,16 @@ print(f"CODE: {res}")
 # CHECK-NEXT:      } : !transform.any_op
 # CHECK-NEXT:      %10 = transform.structured.match attributes {__xtc_id_relu_} in %arg0 : (!transform.any_op) -> !transform.any_op
 # CHECK-NEXT:      %tiled_consumer, %new_loops:3 = transform.xtc.fuse_consumer %10 into %new_containing_op, %new_containing_op_1, %new_containing_op_5 {in_place} : (!transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op) -> (!transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op)
+# CHECK-NEXT:      %11 = transform.structured.match attributes {__xtc_id_relu_} in %new_loops#2 : (!transform.any_op) -> !transform.any_op
+# CHECK-NEXT:      %12 = transform.get_parent_op %11 : (!transform.any_op) -> !transform.any_op
+# CHECK-NEXT:      transform.apply_patterns to %12 {
+# CHECK-NEXT:        transform.apply_patterns.xtc.fold_unit_extent_dims_via_slices_for_vectorization
+# CHECK-NEXT:      } : !transform.any_op
+# CHECK-NEXT:      %13 = transform.structured.match interface{LinalgOp} in %12 : (!transform.any_op) -> !transform.any_op
+# CHECK-NEXT:      transform.foreach %13 : !transform.any_op {
+# CHECK-NEXT:      ^bb0(%arg1: !transform.any_op):
+# CHECK-NEXT:        transform.include @_vecto failures(suppress) (%arg1) : (!transform.any_op) -> ()
+# CHECK-NEXT:      }
 # CHECK-NEXT:      transform.annotate %new_loops#0 "./b" : !transform.any_op
 # CHECK-NEXT:      transform.annotate %new_loops#1 "./h" : !transform.any_op
 # CHECK-NEXT:      transform.annotate %new_loops#2 "./w" : !transform.any_op
@@ -168,13 +178,14 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  
 # CHECK-NEXT:  // -----// IR Dump After transform //----- //
 # CHECK-NEXT:  #map = affine_map<(d0) -> (d0 * 2)>
-# CHECK-NEXT:  #map1 = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+# CHECK-NEXT:  #map1 = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
 # CHECK-NEXT:  #map2 = affine_map<(d0)[s0] -> (d0 + s0)>
 # CHECK-NEXT:  #map3 = affine_map<(d0)[s0] -> (d0 * 2 + s0)>
 # CHECK-NEXT:  #map4 = affine_map<(d0, d1) -> (d1)>
 # CHECK-NEXT:  #map5 = affine_map<(d0, d1) -> (d1, d0)>
 # CHECK-NEXT:  #map6 = affine_map<(d0, d1) -> (d0)>
-# CHECK-NEXT:  #map7 = affine_map<(d0, d1, d2, d3) -> ()>
+# CHECK-NEXT:  #map7 = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+# CHECK-NEXT:  #map8 = affine_map<(d0, d1, d2, d3) -> ()>
 # CHECK-NEXT:  module attributes {transform.with_named_sequence} {
 # CHECK-NEXT:    func.func @pad_conv2d_nhwc_mini(%arg0: tensor<1x8x8x3xf32> {llvm.noalias}, %arg1: tensor<5x5x3x16xf32> {llvm.noalias}, %arg2: memref<1x4x4x16xf32> {llvm.noalias}) {
 # CHECK-NEXT:      %0 = ub.poison : f32
@@ -201,75 +212,84 @@ print(f"CODE: {res}")
 # CHECK-NEXT:          %10:2 = scf.forall (%arg9) in (4) shared_outs(%arg10 = %extracted_slice_3, %arg11 = %extracted_slice_4) -> (tensor<1x1x4x16xf32>, tensor<1x1x4x16xf32>) {
 # CHECK-NEXT:            %12 = affine.apply #map(%arg9)
 # CHECK-NEXT:            %extracted_slice_5 = tensor.extract_slice %extracted_slice_2[0, 0, %12, 0] [1, 5, 5, 3] [1, 1, 1, 1] : tensor<1x5x11x3xf32> to tensor<1x5x5x3xf32>
-# CHECK-NEXT:            %13 = linalg.generic {indexing_maps = [#map1], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} outs(%extracted_slice_5 : tensor<1x5x5x3xf32>) attrs =  {__xtc_id_pad_} {
+# CHECK-NEXT:            %extracted_slice_6 = tensor.extract_slice %extracted_slice_5[0, 0, 0, 0] [1, 5, 5, 3] [1, 1, 1, 1] : tensor<1x5x5x3xf32> to tensor<5x5x3xf32>
+# CHECK-NEXT:            %13 = linalg.generic {indexing_maps = [#map1], iterator_types = ["parallel", "parallel", "parallel"]} outs(%extracted_slice_6 : tensor<5x5x3xf32>) {
 # CHECK-NEXT:            ^bb0(%out: f32):
-# CHECK-NEXT:              %16 = affine.apply #map2(%arg3)[%c0]
-# CHECK-NEXT:              %17 = linalg.index 1 : index
-# CHECK-NEXT:              %18 = affine.apply #map3(%arg6)[%17]
-# CHECK-NEXT:              %19 = linalg.index 2 : index
-# CHECK-NEXT:              %20 = affine.apply #map3(%arg9)[%19]
-# CHECK-NEXT:              %21 = linalg.index 3 : index
-# CHECK-NEXT:              %22 = arith.cmpi sge, %16, %c0 : index
-# CHECK-NEXT:              %23 = arith.cmpi slt, %16, %c1 : index
-# CHECK-NEXT:              %24 = arith.subi %18, %c2 : index
-# CHECK-NEXT:              %25 = arith.cmpi sge, %24, %c0 : index
-# CHECK-NEXT:              %26 = arith.cmpi slt, %24, %c8 : index
-# CHECK-NEXT:              %27 = arith.subi %20, %c2 : index
-# CHECK-NEXT:              %28 = arith.cmpi sge, %27, %c0 : index
-# CHECK-NEXT:              %29 = arith.cmpi slt, %27, %c8 : index
-# CHECK-NEXT:              %30 = arith.cmpi sge, %21, %c0 : index
-# CHECK-NEXT:              %31 = arith.cmpi slt, %21, %c3 : index
-# CHECK-NEXT:              %32 = arith.andi %22, %23 : i1
-# CHECK-NEXT:              %33 = arith.andi %32, %25 : i1
-# CHECK-NEXT:              %34 = arith.andi %33, %26 : i1
-# CHECK-NEXT:              %35 = arith.andi %34, %28 : i1
-# CHECK-NEXT:              %36 = arith.andi %35, %29 : i1
-# CHECK-NEXT:              %37 = arith.andi %36, %30 : i1
-# CHECK-NEXT:              %38 = arith.andi %37, %31 : i1
-# CHECK-NEXT:              %39 = scf.if %38 -> (f32) {
-# CHECK-NEXT:                %extracted = tensor.extract %arg0[%16, %24, %27, %21] : tensor<1x8x8x3xf32>
+# CHECK-NEXT:              %21 = affine.apply #map2(%arg3)[%c0]
+# CHECK-NEXT:              %22 = linalg.index 0 : index
+# CHECK-NEXT:              %23 = affine.apply #map3(%arg6)[%22]
+# CHECK-NEXT:              %24 = linalg.index 1 : index
+# CHECK-NEXT:              %25 = affine.apply #map3(%arg9)[%24]
+# CHECK-NEXT:              %26 = linalg.index 2 : index
+# CHECK-NEXT:              %27 = arith.cmpi sge, %21, %c0 : index
+# CHECK-NEXT:              %28 = arith.cmpi slt, %21, %c1 : index
+# CHECK-NEXT:              %29 = arith.subi %23, %c2 : index
+# CHECK-NEXT:              %30 = arith.cmpi sge, %29, %c0 : index
+# CHECK-NEXT:              %31 = arith.cmpi slt, %29, %c8 : index
+# CHECK-NEXT:              %32 = arith.subi %25, %c2 : index
+# CHECK-NEXT:              %33 = arith.cmpi sge, %32, %c0 : index
+# CHECK-NEXT:              %34 = arith.cmpi slt, %32, %c8 : index
+# CHECK-NEXT:              %35 = arith.cmpi sge, %26, %c0 : index
+# CHECK-NEXT:              %36 = arith.cmpi slt, %26, %c3 : index
+# CHECK-NEXT:              %37 = arith.andi %27, %28 : i1
+# CHECK-NEXT:              %38 = arith.andi %37, %30 : i1
+# CHECK-NEXT:              %39 = arith.andi %38, %31 : i1
+# CHECK-NEXT:              %40 = arith.andi %39, %33 : i1
+# CHECK-NEXT:              %41 = arith.andi %40, %34 : i1
+# CHECK-NEXT:              %42 = arith.andi %41, %35 : i1
+# CHECK-NEXT:              %43 = arith.andi %42, %36 : i1
+# CHECK-NEXT:              %44 = scf.if %43 -> (f32) {
+# CHECK-NEXT:                %extracted = tensor.extract %arg0[%21, %29, %32, %26] : tensor<1x8x8x3xf32>
 # CHECK-NEXT:                scf.yield %extracted : f32
 # CHECK-NEXT:              } else {
 # CHECK-NEXT:                scf.yield %cst : f32
 # CHECK-NEXT:              }
-# CHECK-NEXT:              linalg.yield %39 : f32
-# CHECK-NEXT:            } -> tensor<1x5x5x3xf32>
-# CHECK-NEXT:            %extracted_slice_6 = tensor.extract_slice %arg10[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x4x16xf32> to tensor<1x1x1x16xf32>
-# CHECK-NEXT:            %14 = scf.for %arg12 = %c0 to %c5 step %c1 iter_args(%arg13 = %extracted_slice_6) -> (tensor<1x1x1x16xf32>) {
-# CHECK-NEXT:              %extracted_slice_8 = tensor.extract_slice %13[0, %arg12, 0, 0] [1, 1, 5, 3] [1, 1, 1, 1] : tensor<1x5x5x3xf32> to tensor<1x1x5x3xf32>
-# CHECK-NEXT:              %extracted_slice_9 = tensor.extract_slice %arg1[%arg12, 0, 0, 0] [1, 5, 3, 16] [1, 1, 1, 1] : tensor<5x5x3x16xf32> to tensor<1x5x3x16xf32>
-# CHECK-NEXT:              %16 = scf.for %arg14 = %c0 to %c5 step %c1 iter_args(%arg15 = %arg13) -> (tensor<1x1x1x16xf32>) {
-# CHECK-NEXT:                %extracted_slice_10 = tensor.extract_slice %extracted_slice_8[0, 0, %arg14, 0] [1, 1, 1, 3] [1, 1, 1, 1] : tensor<1x1x5x3xf32> to tensor<1x1x1x3xf32>
-# CHECK-NEXT:                %extracted_slice_11 = tensor.extract_slice %extracted_slice_9[0, %arg14, 0, 0] [1, 1, 3, 16] [1, 1, 1, 1] : tensor<1x5x3x16xf32> to tensor<1x1x3x16xf32>
-# CHECK-NEXT:                %17 = scf.for %arg16 = %c0 to %c3 step %c1 iter_args(%arg17 = %arg15) -> (tensor<1x1x1x16xf32>) {
-# CHECK-NEXT:                  %extracted_slice_12 = tensor.extract_slice %extracted_slice_10[0, 0, 0, %arg16] [1, 1, 1, 1] [1, 1, 1, 1] : tensor<1x1x1x3xf32> to tensor<1x1x1x1xf32>
-# CHECK-NEXT:                  %extracted_slice_13 = tensor.extract_slice %extracted_slice_11[0, 0, %arg16, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x3x16xf32> to tensor<1x1x1x16xf32>
-# CHECK-NEXT:                  %extracted_slice_14 = tensor.extract_slice %extracted_slice_12[0, 0, 0, 0] [1, 1, 1, 1] [1, 1, 1, 1] : tensor<1x1x1x1xf32> to tensor<1xf32>
-# CHECK-NEXT:                  %extracted_slice_15 = tensor.extract_slice %extracted_slice_13[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> to tensor<1x16xf32>
-# CHECK-NEXT:                  %extracted_slice_16 = tensor.extract_slice %arg17[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> to tensor<16xf32>
-# CHECK-NEXT:                  %18 = vector.transfer_read %extracted_slice_14[%c0], %0 {in_bounds = [true]} : tensor<1xf32>, vector<1xf32>
-# CHECK-NEXT:                  %19 = vector.transfer_read %extracted_slice_15[%c0, %c0], %0 {in_bounds = [true, true]} : tensor<1x16xf32>, vector<1x16xf32>
-# CHECK-NEXT:                  %20 = vector.transfer_read %extracted_slice_16[%c0], %0 {in_bounds = [true]} : tensor<16xf32>, vector<16xf32>
-# CHECK-NEXT:                  %21 = vector.contract {indexing_maps = [#map4, #map5, #map6], iterator_types = ["parallel", "reduction"], kind = #vector.kind<add>} %18, %19, %20 : vector<1xf32>, vector<1x16xf32> into vector<16xf32>
-# CHECK-NEXT:                  %22 = vector.transfer_write %21, %extracted_slice_16[%c0] {in_bounds = [true]} : vector<16xf32>, tensor<16xf32>
-# CHECK-NEXT:                  %inserted_slice_17 = tensor.insert_slice %22 into %arg17[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<16xf32> into tensor<1x1x1x16xf32>
-# CHECK-NEXT:                  scf.yield %inserted_slice_17 : tensor<1x1x1x16xf32>
+# CHECK-NEXT:              linalg.yield %44 : f32
+# CHECK-NEXT:            } -> tensor<5x5x3xf32>
+# CHECK-NEXT:            %inserted_slice_7 = tensor.insert_slice %13 into %extracted_slice_5[0, 0, 0, 0] [1, 5, 5, 3] [1, 1, 1, 1] : tensor<5x5x3xf32> into tensor<1x5x5x3xf32>
+# CHECK-NEXT:            %extracted_slice_8 = tensor.extract_slice %arg10[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x4x16xf32> to tensor<1x1x1x16xf32>
+# CHECK-NEXT:            %14 = scf.for %arg12 = %c0 to %c5 step %c1 iter_args(%arg13 = %extracted_slice_8) -> (tensor<1x1x1x16xf32>) {
+# CHECK-NEXT:              %extracted_slice_15 = tensor.extract_slice %inserted_slice_7[0, %arg12, 0, 0] [1, 1, 5, 3] [1, 1, 1, 1] : tensor<1x5x5x3xf32> to tensor<1x1x5x3xf32>
+# CHECK-NEXT:              %extracted_slice_16 = tensor.extract_slice %arg1[%arg12, 0, 0, 0] [1, 5, 3, 16] [1, 1, 1, 1] : tensor<5x5x3x16xf32> to tensor<1x5x3x16xf32>
+# CHECK-NEXT:              %21 = scf.for %arg14 = %c0 to %c5 step %c1 iter_args(%arg15 = %arg13) -> (tensor<1x1x1x16xf32>) {
+# CHECK-NEXT:                %extracted_slice_17 = tensor.extract_slice %extracted_slice_15[0, 0, %arg14, 0] [1, 1, 1, 3] [1, 1, 1, 1] : tensor<1x1x5x3xf32> to tensor<1x1x1x3xf32>
+# CHECK-NEXT:                %extracted_slice_18 = tensor.extract_slice %extracted_slice_16[0, %arg14, 0, 0] [1, 1, 3, 16] [1, 1, 1, 1] : tensor<1x5x3x16xf32> to tensor<1x1x3x16xf32>
+# CHECK-NEXT:                %22 = scf.for %arg16 = %c0 to %c3 step %c1 iter_args(%arg17 = %arg15) -> (tensor<1x1x1x16xf32>) {
+# CHECK-NEXT:                  %extracted_slice_19 = tensor.extract_slice %extracted_slice_17[0, 0, 0, %arg16] [1, 1, 1, 1] [1, 1, 1, 1] : tensor<1x1x1x3xf32> to tensor<1x1x1x1xf32>
+# CHECK-NEXT:                  %extracted_slice_20 = tensor.extract_slice %extracted_slice_18[0, 0, %arg16, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x3x16xf32> to tensor<1x1x1x16xf32>
+# CHECK-NEXT:                  %extracted_slice_21 = tensor.extract_slice %extracted_slice_19[0, 0, 0, 0] [1, 1, 1, 1] [1, 1, 1, 1] : tensor<1x1x1x1xf32> to tensor<1xf32>
+# CHECK-NEXT:                  %extracted_slice_22 = tensor.extract_slice %extracted_slice_20[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> to tensor<1x16xf32>
+# CHECK-NEXT:                  %extracted_slice_23 = tensor.extract_slice %arg17[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> to tensor<16xf32>
+# CHECK-NEXT:                  %23 = vector.transfer_read %extracted_slice_21[%c0], %0 {in_bounds = [true]} : tensor<1xf32>, vector<1xf32>
+# CHECK-NEXT:                  %24 = vector.transfer_read %extracted_slice_22[%c0, %c0], %0 {in_bounds = [true, true]} : tensor<1x16xf32>, vector<1x16xf32>
+# CHECK-NEXT:                  %25 = vector.transfer_read %extracted_slice_23[%c0], %0 {in_bounds = [true]} : tensor<16xf32>, vector<16xf32>
+# CHECK-NEXT:                  %26 = vector.contract {indexing_maps = [#map4, #map5, #map6], iterator_types = ["parallel", "reduction"], kind = #vector.kind<add>} %23, %24, %25 : vector<1xf32>, vector<1x16xf32> into vector<16xf32>
+# CHECK-NEXT:                  %27 = vector.transfer_write %26, %extracted_slice_23[%c0] {in_bounds = [true]} : vector<16xf32>, tensor<16xf32>
+# CHECK-NEXT:                  %inserted_slice_24 = tensor.insert_slice %27 into %arg17[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<16xf32> into tensor<1x1x1x16xf32>
+# CHECK-NEXT:                  scf.yield %inserted_slice_24 : tensor<1x1x1x16xf32>
 # CHECK-NEXT:                } {"./c"}
-# CHECK-NEXT:                scf.yield %17 : tensor<1x1x1x16xf32>
+# CHECK-NEXT:                scf.yield %22 : tensor<1x1x1x16xf32>
 # CHECK-NEXT:              } {"./s"}
-# CHECK-NEXT:              scf.yield %16 : tensor<1x1x1x16xf32>
+# CHECK-NEXT:              scf.yield %21 : tensor<1x1x1x16xf32>
 # CHECK-NEXT:            } {"./r"}
-# CHECK-NEXT:            %extracted_slice_7 = tensor.extract_slice %arg10[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x4x16xf32> to tensor<1x1x1x16xf32>
-# CHECK-NEXT:            %15 = linalg.generic {indexing_maps = [#map1, #map7, #map1], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%14, %cst : tensor<1x1x1x16xf32>, f32) outs(%14 : tensor<1x1x1x16xf32>) attrs =  {__xtc_id_relu_} {
-# CHECK-NEXT:            ^bb0(%in: f32, %in_8: f32, %out: f32):
-# CHECK-NEXT:              %16 = arith.maximumf %in, %in_8 : f32
-# CHECK-NEXT:              linalg.yield %16 : f32
-# CHECK-NEXT:            } -> tensor<1x1x1x16xf32>
+# CHECK-NEXT:            %extracted_slice_9 = tensor.extract_slice %14[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> to tensor<16xf32>
+# CHECK-NEXT:            %extracted_slice_10 = tensor.extract_slice %14[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> to tensor<16xf32>
+# CHECK-NEXT:            %c16 = arith.constant 16 : index
+# CHECK-NEXT:            %c0_11 = arith.constant 0 : index
+# CHECK-NEXT:            %15 = ub.poison : f32
+# CHECK-NEXT:            %16 = vector.transfer_read %extracted_slice_9[%c0_11], %15 : tensor<16xf32>, vector<16xf32>
+# CHECK-NEXT:            %17 = ub.poison : f32
+# CHECK-NEXT:            %18 = vector.transfer_read %extracted_slice_10[%c0_11], %17 : tensor<16xf32>, vector<16xf32>
+# CHECK-NEXT:            %cst_12 = arith.constant dense<0.000000e+00> : vector<16xf32>
+# CHECK-NEXT:            %19 = arith.maximumf %16, %cst_12 : vector<16xf32>
+# CHECK-NEXT:            %c0_13 = arith.constant 0 : index
+# CHECK-NEXT:            %20 = vector.transfer_write %19, %extracted_slice_10[%c0_13] : vector<16xf32>, tensor<16xf32>
+# CHECK-NEXT:            %inserted_slice_14 = tensor.insert_slice %20 into %14[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<16xf32> into tensor<1x1x1x16xf32>
 # CHECK-NEXT:            scf.forall.in_parallel {
-# CHECK-NEXT:              tensor.parallel_insert_slice %15 into %arg10[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> into tensor<1x1x4x16xf32>
+# CHECK-NEXT:              tensor.parallel_insert_slice %inserted_slice_14 into %arg10[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : tensor<1x1x1x16xf32> into tensor<1x1x4x16xf32>
 # CHECK-NEXT:            }
 # CHECK-NEXT:          } {"./w"}
-# CHECK-NEXT:          %11 = linalg.generic {indexing_maps = [#map1, #map7, #map1], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%10#0, %cst : tensor<1x1x4x16xf32>, f32) outs(%extracted_slice_4 : tensor<1x1x4x16xf32>) attrs =  {__xtc_id_relu_} {
+# CHECK-NEXT:          %11 = linalg.generic {indexing_maps = [#map7, #map8, #map7], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%10#0, %cst : tensor<1x1x4x16xf32>, f32) outs(%extracted_slice_4 : tensor<1x1x4x16xf32>) attrs =  {__xtc_id_relu_} {
 # CHECK-NEXT:          ^bb0(%in: f32, %in_5: f32, %out: f32):
 # CHECK-NEXT:            %12 = arith.maximumf %in, %in_5 : f32
 # CHECK-NEXT:            linalg.yield %12 : f32
@@ -278,7 +298,7 @@ print(f"CODE: {res}")
 # CHECK-NEXT:            tensor.parallel_insert_slice %10#0 into %arg7[0, %arg6, 0, 0] [1, 1, 4, 16] [1, 1, 1, 1] : tensor<1x1x4x16xf32> into tensor<1x4x4x16xf32>
 # CHECK-NEXT:          }
 # CHECK-NEXT:        } {"./h"}
-# CHECK-NEXT:        %8 = linalg.generic {indexing_maps = [#map1, #map7, #map1], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%7#0, %cst : tensor<1x4x4x16xf32>, f32) outs(%extracted_slice_1 : tensor<1x4x4x16xf32>) attrs =  {__xtc_id_relu_} {
+# CHECK-NEXT:        %8 = linalg.generic {indexing_maps = [#map7, #map8, #map7], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%7#0, %cst : tensor<1x4x4x16xf32>, f32) outs(%extracted_slice_1 : tensor<1x4x4x16xf32>) attrs =  {__xtc_id_relu_} {
 # CHECK-NEXT:        ^bb0(%in: f32, %in_2: f32, %out: f32):
 # CHECK-NEXT:          %9 = arith.maximumf %in, %in_2 : f32
 # CHECK-NEXT:          linalg.yield %9 : f32
@@ -286,7 +306,7 @@ print(f"CODE: {res}")
 # CHECK-NEXT:        %inserted_slice = tensor.insert_slice %7#0 into %arg4[%arg3, 0, 0, 0] [1, 4, 4, 16] [1, 1, 1, 1] : tensor<1x4x4x16xf32> into tensor<1x4x4x16xf32>
 # CHECK-NEXT:        scf.yield %inserted_slice, %arg5 : tensor<1x4x4x16xf32>, tensor<1x4x4x16xf32>
 # CHECK-NEXT:      } {"./b"}
-# CHECK-NEXT:      %6 = linalg.generic {indexing_maps = [#map1, #map7, #map1], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%5#0, %cst : tensor<1x4x4x16xf32>, f32) outs(%4 : tensor<1x4x4x16xf32>) attrs =  {__xtc_id_relu_} {
+# CHECK-NEXT:      %6 = linalg.generic {indexing_maps = [#map7, #map8, #map7], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%5#0, %cst : tensor<1x4x4x16xf32>, f32) outs(%4 : tensor<1x4x4x16xf32>) attrs =  {__xtc_id_relu_} {
 # CHECK-NEXT:      ^bb0(%in: f32, %in_0: f32, %out: f32):
 # CHECK-NEXT:        %7 = arith.maximumf %in, %in_0 : f32
 # CHECK-NEXT:        linalg.yield %7 : f32
@@ -309,11 +329,11 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  }
 # CHECK-NEXT:  
 # CHECK-NEXT:  // -----// IR Dump After Tensor Lowering //----- //
-# CHECK-NEXT:  #map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+# CHECK-NEXT:  #map = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
 # CHECK-NEXT:  #map1 = affine_map<(d0)[s0] -> (d0 * 2 + s0)>
-# CHECK-NEXT:  #map2 = affine_map<(d0, d1, d2, d3) -> ()>
 # CHECK-NEXT:  module attributes {transform.with_named_sequence} {
 # CHECK-NEXT:    func.func @pad_conv2d_nhwc_mini(%arg0: memref<1x8x8x3xf32> {llvm.noalias}, %arg1: memref<5x5x3x16xf32> {llvm.noalias}, %arg2: memref<1x4x4x16xf32> {llvm.noalias}) {
+# CHECK-NEXT:      %cst = arith.constant dense<0.000000e+00> : vector<16xf32>
 # CHECK-NEXT:      %0 = ub.poison : f32
 # CHECK-NEXT:      %c5 = arith.constant 5 : index
 # CHECK-NEXT:      %c3 = arith.constant 3 : index
@@ -321,79 +341,83 @@ print(f"CODE: {res}")
 # CHECK-NEXT:      %c2 = arith.constant 2 : index
 # CHECK-NEXT:      %c1 = arith.constant 1 : index
 # CHECK-NEXT:      %c0 = arith.constant 0 : index
-# CHECK-NEXT:      %cst = arith.constant 0.000000e+00 : f32
-# CHECK-NEXT:      linalg.fill {__xtc_id_conv_0_} ins(%cst : f32) outs(%arg2 : memref<1x4x4x16xf32>)
+# CHECK-NEXT:      %cst_0 = arith.constant 0.000000e+00 : f32
+# CHECK-NEXT:      linalg.fill {__xtc_id_conv_0_} ins(%cst_0 : f32) outs(%arg2 : memref<1x4x4x16xf32>)
 # CHECK-NEXT:      scf.forall (%arg3) in (4) {
 # CHECK-NEXT:        %subview = memref.subview %arg2[0, %arg3, 0, 0] [1, 1, 4, 16] [1, 1, 1, 1] : memref<1x4x4x16xf32> to memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:        scf.forall (%arg4) in (4) {
-# CHECK-NEXT:          %alloca = memref.alloca() {alignment = 256 : i64} : memref<1x5x5x3xf32>
-# CHECK-NEXT:          linalg.generic {indexing_maps = [#map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} outs(%alloca : memref<1x5x5x3xf32>) attrs =  {__xtc_id_pad_} {
+# CHECK-NEXT:          %alloca = memref.alloca() {alignment = 256 : i64} : memref<5x5x3xf32>
+# CHECK-NEXT:          linalg.generic {indexing_maps = [#map], iterator_types = ["parallel", "parallel", "parallel"]} outs(%alloca : memref<5x5x3xf32>) {
 # CHECK-NEXT:          ^bb0(%out: f32):
-# CHECK-NEXT:            %2 = linalg.index 1 : index
-# CHECK-NEXT:            %3 = affine.apply #map1(%arg3)[%2]
-# CHECK-NEXT:            %4 = linalg.index 2 : index
-# CHECK-NEXT:            %5 = affine.apply #map1(%arg4)[%4]
-# CHECK-NEXT:            %6 = linalg.index 3 : index
-# CHECK-NEXT:            %7 = arith.subi %3, %c2 : index
-# CHECK-NEXT:            %8 = arith.cmpi sge, %7, %c0 : index
-# CHECK-NEXT:            %9 = arith.cmpi slt, %7, %c8 : index
-# CHECK-NEXT:            %10 = arith.subi %5, %c2 : index
-# CHECK-NEXT:            %11 = arith.cmpi sge, %10, %c0 : index
-# CHECK-NEXT:            %12 = arith.cmpi slt, %10, %c8 : index
-# CHECK-NEXT:            %13 = arith.cmpi sge, %6, %c0 : index
-# CHECK-NEXT:            %14 = arith.cmpi slt, %6, %c3 : index
-# CHECK-NEXT:            %15 = arith.andi %8, %9 : i1
-# CHECK-NEXT:            %16 = arith.andi %15, %11 : i1
-# CHECK-NEXT:            %17 = arith.andi %16, %12 : i1
+# CHECK-NEXT:            %4 = linalg.index 0 : index
+# CHECK-NEXT:            %5 = affine.apply #map1(%arg3)[%4]
+# CHECK-NEXT:            %6 = linalg.index 1 : index
+# CHECK-NEXT:            %7 = affine.apply #map1(%arg4)[%6]
+# CHECK-NEXT:            %8 = linalg.index 2 : index
+# CHECK-NEXT:            %9 = arith.subi %5, %c2 : index
+# CHECK-NEXT:            %10 = arith.cmpi sge, %9, %c0 : index
+# CHECK-NEXT:            %11 = arith.cmpi slt, %9, %c8 : index
+# CHECK-NEXT:            %12 = arith.subi %7, %c2 : index
+# CHECK-NEXT:            %13 = arith.cmpi sge, %12, %c0 : index
+# CHECK-NEXT:            %14 = arith.cmpi slt, %12, %c8 : index
+# CHECK-NEXT:            %15 = arith.cmpi sge, %8, %c0 : index
+# CHECK-NEXT:            %16 = arith.cmpi slt, %8, %c3 : index
+# CHECK-NEXT:            %17 = arith.andi %10, %11 : i1
 # CHECK-NEXT:            %18 = arith.andi %17, %13 : i1
 # CHECK-NEXT:            %19 = arith.andi %18, %14 : i1
-# CHECK-NEXT:            %20 = scf.if %19 -> (f32) {
-# CHECK-NEXT:              %21 = memref.load %arg0[%c0, %7, %10, %6] : memref<1x8x8x3xf32>
-# CHECK-NEXT:              scf.yield %21 : f32
+# CHECK-NEXT:            %20 = arith.andi %19, %15 : i1
+# CHECK-NEXT:            %21 = arith.andi %20, %16 : i1
+# CHECK-NEXT:            %22 = scf.if %21 -> (f32) {
+# CHECK-NEXT:              %23 = memref.load %arg0[%c0, %9, %12, %8] : memref<1x8x8x3xf32>
+# CHECK-NEXT:              scf.yield %23 : f32
 # CHECK-NEXT:            } else {
-# CHECK-NEXT:              scf.yield %cst : f32
+# CHECK-NEXT:              scf.yield %cst_0 : f32
 # CHECK-NEXT:            }
-# CHECK-NEXT:            linalg.yield %20 : f32
+# CHECK-NEXT:            linalg.yield %22 : f32
 # CHECK-NEXT:          }
-# CHECK-NEXT:          %subview_1 = memref.subview %subview[0, 0, %arg4, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:          %1 = scf.for %arg5 = %c0 to %c5 step %c1 iter_args(%arg6 = %subview_1) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:            %subview_3 = memref.subview %alloca[0, %arg5, 0, 0] [1, 1, 5, 3] [1, 1, 1, 1] : memref<1x5x5x3xf32> to memref<1x1x5x3xf32, strided<[75, 15, 3, 1], offset: ?>>
-# CHECK-NEXT:            %subview_4 = memref.subview %arg1[%arg5, 0, 0, 0] [1, 5, 3, 16] [1, 1, 1, 1] : memref<5x5x3x16xf32> to memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:            %2 = scf.for %arg7 = %c0 to %c5 step %c1 iter_args(%arg8 = %arg6) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:              %subview_5 = memref.subview %subview_3[0, 0, %arg7, 0] [1, 1, 1, 3] [1, 1, 1, 1] : memref<1x1x5x3xf32, strided<[75, 15, 3, 1], offset: ?>> to memref<1x1x1x3xf32, strided<[75, 15, 3, 1], offset: ?>>
-# CHECK-NEXT:              %subview_6 = memref.subview %subview_4[0, %arg7, 0, 0] [1, 1, 3, 16] [1, 1, 1, 1] : memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:              %3 = scf.for %arg9 = %c0 to %c3 step %c1 iter_args(%arg10 = %arg8) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:                %subview_7 = memref.subview %subview_5[0, 0, 0, %arg9] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x3xf32, strided<[75, 15, 3, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[75, 15, 3, 1], offset: ?>>
-# CHECK-NEXT:                %subview_8 = memref.subview %subview_6[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:                %subview_9 = memref.subview %subview_7[0, 0, 0, 0] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x1xf32, strided<[75, 15, 3, 1], offset: ?>> to memref<1xf32, strided<[75], offset: ?>>
-# CHECK-NEXT:                %subview_10 = memref.subview %subview_8[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x16xf32, strided<[240, 1], offset: ?>>
-# CHECK-NEXT:                %subview_11 = memref.subview %arg10[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
-# CHECK-NEXT:                %4 = vector.transfer_read %subview_9[%c0], %0 {in_bounds = [true]} : memref<1xf32, strided<[75], offset: ?>>, vector<1xf32>
-# CHECK-NEXT:                %5 = vector.transfer_read %subview_10[%c0, %c0], %0 {in_bounds = [true, true]} : memref<1x16xf32, strided<[240, 1], offset: ?>>, vector<1x16xf32>
-# CHECK-NEXT:                %6 = vector.transfer_read %subview_11[%c0], %0 {in_bounds = [true]} : memref<16xf32, strided<[1], offset: ?>>, vector<16xf32>
-# CHECK-NEXT:                %7 = vector.extract %5[0] : vector<16xf32> from vector<1x16xf32>
-# CHECK-NEXT:                %8 = vector.extract %4[0] : f32 from vector<1xf32>
-# CHECK-NEXT:                %9 = vector.broadcast %8 : f32 to vector<16xf32>
-# CHECK-NEXT:                %10 = vector.fma %7, %9, %6 : vector<16xf32>
-# CHECK-NEXT:                vector.transfer_write %10, %subview_11[%c0] {in_bounds = [true]} : vector<16xf32>, memref<16xf32, strided<[1], offset: ?>>
-# CHECK-NEXT:                %subview_12 = memref.subview %arg10[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
-# CHECK-NEXT:                memref.copy %subview_11, %subview_12 : memref<16xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:          %alloca_2 = memref.alloca() {alignment = 256 : i64} : memref<1x5x5x3xf32>
+# CHECK-NEXT:          %subview_3 = memref.subview %alloca_2[0, 0, 0, 0] [1, 5, 5, 3] [1, 1, 1, 1] : memref<1x5x5x3xf32> to memref<5x5x3xf32, strided<[15, 3, 1]>>
+# CHECK-NEXT:          memref.copy %alloca, %subview_3 : memref<5x5x3xf32> to memref<5x5x3xf32, strided<[15, 3, 1]>>
+# CHECK-NEXT:          %subview_4 = memref.subview %subview[0, 0, %arg4, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:          %1 = scf.for %arg5 = %c0 to %c5 step %c1 iter_args(%arg6 = %subview_4) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:            %subview_8 = memref.subview %alloca_2[0, %arg5, 0, 0] [1, 1, 5, 3] [1, 1, 1, 1] : memref<1x5x5x3xf32> to memref<1x1x5x3xf32, strided<[75, 15, 3, 1], offset: ?>>
+# CHECK-NEXT:            %subview_9 = memref.subview %arg1[%arg5, 0, 0, 0] [1, 5, 3, 16] [1, 1, 1, 1] : memref<5x5x3x16xf32> to memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:            %4 = scf.for %arg7 = %c0 to %c5 step %c1 iter_args(%arg8 = %arg6) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:              %subview_10 = memref.subview %subview_8[0, 0, %arg7, 0] [1, 1, 1, 3] [1, 1, 1, 1] : memref<1x1x5x3xf32, strided<[75, 15, 3, 1], offset: ?>> to memref<1x1x1x3xf32, strided<[75, 15, 3, 1], offset: ?>>
+# CHECK-NEXT:              %subview_11 = memref.subview %subview_9[0, %arg7, 0, 0] [1, 1, 3, 16] [1, 1, 1, 1] : memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:              %5 = scf.for %arg9 = %c0 to %c3 step %c1 iter_args(%arg10 = %arg8) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:                %subview_12 = memref.subview %subview_10[0, 0, 0, %arg9] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x3xf32, strided<[75, 15, 3, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[75, 15, 3, 1], offset: ?>>
+# CHECK-NEXT:                %subview_13 = memref.subview %subview_11[0, 0, %arg9, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:                %subview_14 = memref.subview %subview_12[0, 0, 0, 0] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x1xf32, strided<[75, 15, 3, 1], offset: ?>> to memref<1xf32, strided<[75], offset: ?>>
+# CHECK-NEXT:                %subview_15 = memref.subview %subview_13[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x16xf32, strided<[240, 1], offset: ?>>
+# CHECK-NEXT:                %subview_16 = memref.subview %arg10[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:                %6 = vector.transfer_read %subview_14[%c0], %0 {in_bounds = [true]} : memref<1xf32, strided<[75], offset: ?>>, vector<1xf32>
+# CHECK-NEXT:                %7 = vector.transfer_read %subview_15[%c0, %c0], %0 {in_bounds = [true, true]} : memref<1x16xf32, strided<[240, 1], offset: ?>>, vector<1x16xf32>
+# CHECK-NEXT:                %8 = vector.transfer_read %subview_16[%c0], %0 {in_bounds = [true]} : memref<16xf32, strided<[1], offset: ?>>, vector<16xf32>
+# CHECK-NEXT:                %9 = vector.extract %7[0] : vector<16xf32> from vector<1x16xf32>
+# CHECK-NEXT:                %10 = vector.extract %6[0] : f32 from vector<1xf32>
+# CHECK-NEXT:                %11 = vector.broadcast %10 : f32 to vector<16xf32>
+# CHECK-NEXT:                %12 = vector.fma %9, %11, %8 : vector<16xf32>
+# CHECK-NEXT:                vector.transfer_write %12, %subview_16[%c0] {in_bounds = [true]} : vector<16xf32>, memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:                %subview_17 = memref.subview %arg10[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:                memref.copy %subview_16, %subview_17 : memref<16xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
 # CHECK-NEXT:                scf.yield %arg10 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:              } {"./c"}
-# CHECK-NEXT:              scf.yield %3 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:              scf.yield %5 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:            } {"./s"}
-# CHECK-NEXT:            scf.yield %2 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:            scf.yield %4 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:          } {"./r"}
-# CHECK-NEXT:          linalg.generic {indexing_maps = [#map, #map2, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%1, %cst : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>, f32) outs(%1 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) attrs =  {__xtc_id_relu_} {
-# CHECK-NEXT:          ^bb0(%in: f32, %in_3: f32, %out: f32):
-# CHECK-NEXT:            %2 = arith.maximumf %in, %in_3 : f32
-# CHECK-NEXT:            linalg.yield %2 : f32
-# CHECK-NEXT:          }
-# CHECK-NEXT:          %subview_2 = memref.subview %subview[0, 0, %arg4, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:          memref.copy %1, %subview_2 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:          %subview_5 = memref.subview %1[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:          %2 = vector.transfer_read %subview_5[%c0], %0 {in_bounds = [true]} : memref<16xf32, strided<[1], offset: ?>>, vector<16xf32>
+# CHECK-NEXT:          %3 = arith.maximumf %2, %cst : vector<16xf32>
+# CHECK-NEXT:          vector.transfer_write %3, %subview_5[%c0] {in_bounds = [true]} : vector<16xf32>, memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:          %subview_6 = memref.subview %1[0, 0, 0, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:          memref.copy %subview_5, %subview_6 : memref<16xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+# CHECK-NEXT:          %subview_7 = memref.subview %subview[0, 0, %arg4, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:          memref.copy %1, %subview_7 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:        } {"./w"}
-# CHECK-NEXT:        %subview_0 = memref.subview %arg2[0, %arg3, 0, 0] [1, 1, 4, 16] [1, 1, 1, 1] : memref<1x4x4x16xf32> to memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:        memref.copy %subview, %subview_0 : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:        %subview_1 = memref.subview %arg2[0, %arg3, 0, 0] [1, 1, 4, 16] [1, 1, 1, 1] : memref<1x4x4x16xf32> to memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:        memref.copy %subview, %subview_1 : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:      } {"./h"}
 # CHECK-NEXT:      memref.copy %arg2, %arg2 : memref<1x4x4x16xf32> to memref<1x4x4x16xf32>
 # CHECK-NEXT:      return

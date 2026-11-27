@@ -13,9 +13,14 @@ import numpy as np
 from copy import deepcopy
 
 from xtc.utils.math import pow2divisor
-from xtc.itf.graph import Graph, Node
+from xtc.itf.graph import Graph
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
+from xtc.schedules.consumer_fusion import (
+    XTCGraphConsumerView,
+    consumer_chain,
+    consumer_schedule,
+)
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
 from xtc.schedules.loop_nest_builder import LoopNestBuilder
 import xtc.backends.tvm as backend
@@ -29,57 +34,6 @@ ScheduleImpl: TypeAlias = dict[str, str]
 _GPU_DIM = {0: "x", 1: "y", 2: "z"}
 # Storage scopes accepted by tvm cache_read/cache_write
 _TVM_MEM_SCOPES = {"global", "shared", "local", "warp", "shared.dyn"}
-
-
-def consumer_chain(graph: Graph, root_name: str) -> list[str]:
-    """Returns the names of the nodes chained after the first consumer of root.
-
-    The chain extends from a node to its consumer while the node has a single
-    use, and the consumer is elementwise with accesses aligned on the node and
-    other inputs computed before the root.
-    """
-    nodes = list(graph.nodes.values())
-    root_idx = [node.name for node in nodes].index(root_name)
-    defined_before = set(graph.inputs) | {
-        value for node in nodes[:root_idx] for value in node.outputs
-    }
-
-    def uses(value: str) -> list[tuple[Node, int]]:
-        return [
-            (node, idx)
-            for node in nodes
-            for idx, inp in enumerate(node.inputs)
-            if inp == value
-        ]
-
-    root_uses = uses(nodes[root_idx].outputs[0])
-    if not root_uses:
-        return []
-    chain: list[str] = []
-    node = root_uses[0][0]
-    while True:
-        value = node.outputs[0]
-        value_uses = uses(value)
-        if len(value_uses) != 1 or value in graph.outputs:
-            break
-        consumer, operand_idx = value_uses[0]
-        dims, inps_maps, outs_maps = consumer.operation.accesses_maps
-        aligned_elementwise = (
-            len(consumer.operation.dims_kind("P")) == len(dims)
-            and outs_maps[0] == dims
-            and inps_maps[operand_idx] == dims
-        )
-        if not aligned_elementwise:
-            break
-        if any(
-            inp not in defined_before
-            for idx, inp in enumerate(consumer.inputs)
-            if idx != operand_idx
-        ):
-            break
-        chain.append(consumer.name)
-        node = consumer
-    return chain
 
 
 class TVMScheduleEmitter(ABC):
@@ -99,11 +53,13 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         self._op = op
         self._graph = graph
         self._chained_consumers: list[str] = []
+        # schedule of the first fused consumer, the chain is inlined in it
+        self._consumer_schedule: PlainNodeSchedule | None = None
         self._obj_var = obj_var
         self._sch_var = sch_var
         self._outf = outf
 
-    def _dump_schedule(self, sched: LoopNest):
+    def _dump_schedule(self, sched: LoopNest, plain: PlainNodeSchedule):
         root = sched.root_node
         if root is None:
             return
@@ -111,10 +67,10 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         sch = self._sch_var
         outf = self._outf
         print(f'{block} = {sch}.get_sblock("{self._op.name}")', file=outf)
-        if self._graph is not None and any(root.fuse_consumer_at.values()):
-            self._chained_consumers = consumer_chain(self._graph, self._op.name)
+        self._init_fused_consumers(root, plain)
         dims = sched.abstract_dims
         self._dump_schedule_node(block, dims, sched, root)
+        self._dump_consumer_schedule()
         # A fused cast stage is scheduled with the consumers
         if not root.fuse_consumer_at:
             self._dump_cast_schedule(root, sched)
@@ -122,6 +78,41 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             f"{sch} = decompose_reduction_initializers({sch})",
             file=outf,
         )
+
+    def _init_fused_consumers(
+        self, root: LoopNestNode, plain: PlainNodeSchedule
+    ) -> None:
+        """Set the chained consumers and the first fused consumer schedule."""
+        if self._graph is None or not root.fuse_consumer_at:
+            return
+        chain = consumer_chain(XTCGraphConsumerView(self._graph), self._op.name)
+        if not chain:
+            return
+        if any(root.fuse_consumer_at.values()):
+            # The first consumer is fused through get_consumers
+            self._chained_consumers = [consumer.name for consumer in chain[1:]]
+        fuse_axis, _ = plain.fused_consumers[0]
+        self._consumer_schedule = consumer_schedule(
+            plain, chain[0], fuse_axis, chain[0].name, chain[0].name
+        )
+
+    def _dump_consumer_schedule(self) -> None:
+        """Schedule the first consumer, and inline the chained consumers in it."""
+        derived = self._consumer_schedule
+        if derived is None:
+            return
+        sch = self._sch_var
+        nest = tvm_update_loopnest_for_codegen(
+            LoopNestBuilder.from_plain_node_schedule(derived)
+        )
+        assert nest.root_node is not None
+        # O_F0 has one loop per dim, as unit loops are preserved
+        self._dump_schedule_node(
+            "O_F0", derived.dims, nest, nest.root_node, outer_loops=True
+        )
+        # the chained consumers are inlined in the first consumer block
+        for idx in range(1, len(self._chained_consumers) + 1):
+            print(f"{sch}.reverse_compute_inline(O_F{idx})", file=self._outf)
 
     def _dump_tile_splits(self, t_axes: list[str], node: LoopNestNode) -> list[str]:
         """Emit the tile splits of the axes and return all the axis names."""
@@ -177,20 +168,27 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         node: LoopNestNode,
         cast_mode: bool = False,
         cast_root: bool = False,
+        outer_loops: bool = False,
     ):
         assert node is not None, "unexpected undefined node"
         sch = self._sch_var
         outf = self._outf
-        print(f"{', '.join(dims)}, = {sch}.get_loops({block})", file=outf)
+        # skip the enclosing loops shared with the producer of a fused block
+        prefix = "*_, " if outer_loops else ""
+        print(f"{prefix}{', '.join(dims)}, = {sch}.get_loops({block})", file=outf)
         has_cast_stage = self._op.operator.has_cast_stage()
         if node.fuse_consumer_at and not cast_mode:
             if has_cast_stage:
                 # The output of the op is the cast stage, fuse it before
                 # its consumer
                 print(f'O_cast = {sch}.get_sblock("{self._op.name}_cast")', file=outf)
-                print(f"O_F0 = {sch}.get_consumers(O_cast)[0]", file=outf)
+            if self._consumer_schedule is not None:
+                # get_consumers may return the consumers in another order
+                name = self._consumer_schedule.node_name
+                print(f'O_F0 = {sch}.get_sblock("{name}")', file=outf)
             else:
-                print(f"O_F0 = {sch}.get_consumers({block})[0]", file=outf)
+                producer = "O_cast" if has_cast_stage else block
+                print(f"O_F0 = {sch}.get_consumers({producer})[0]", file=outf)
             for idx, name in enumerate(self._chained_consumers, start=1):
                 print(f'O_F{idx} = {sch}.get_sblock("{name}")', file=outf)
         if node.pack_at and not cast_mode:
@@ -302,9 +300,16 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             for axis in node.fuse_consumer_at:
                 if has_cast_stage:
                     print(f"{sch}.reverse_compute_at(O_cast, {axis})", file=outf)
-                print(f"{sch}.reverse_compute_at(O_F0, {axis})", file=outf)
-                for idx in range(1, len(self._chained_consumers) + 1):
-                    print(f"{sch}.reverse_compute_at(O_F{idx}, {axis})", file=outf)
+                # keep a loop per consumer dim for its own schedule
+                unit_loops = (
+                    ", preserve_unit_loops=True"
+                    if self._consumer_schedule is not None
+                    else ""
+                )
+                print(f"{sch}.reverse_compute_at(O_F0, {axis}{unit_loops})", file=outf)
+                if self._consumer_schedule is None:
+                    for idx in range(1, len(self._chained_consumers) + 1):
+                        print(f"{sch}.reverse_compute_at(O_F{idx}, {axis})", file=outf)
         if not cast_mode:
             for u_axis, u_factor in node.unroll.items():
                 print(f"{sch}.unroll({u_axis})", file=outf)
@@ -452,7 +457,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         sched = scheduler.get_loop_nest()
         sched = tvm_update_loopnest_for_codegen(sched)
         sched.check()
-        self._dump_schedule(sched)
+        self._dump_schedule(sched, scheduler._get_plain_schedule())
 
 
 def tvm_cache_read_factor_offset(

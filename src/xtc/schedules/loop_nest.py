@@ -576,6 +576,14 @@ class LoopNest:
             raise ScheduleValidationError(
                 "Fusion must be to an axis in the base root not the result of a split."
             )
+        for sched in self.nodes:
+            for axis in sched.fuse_consumer_at:
+                # the consumer is vectorized with the producer when fused above
+                if axis in sched.vectorize:
+                    raise ScheduleValidationError(
+                        f"Consumer fused at {axis} which is vectorized, "
+                        "fuse it at an outer axis instead."
+                    )
 
     @staticmethod
     def _must_be_smaller_routine(

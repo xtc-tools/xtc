@@ -22,7 +22,9 @@ print(graph)
 impl = Backend(graph)
 
 sch = impl.get_scheduler(default_node="conv")
-sch.fuse_consumer_at("f", chain=True)
+sch.interchange(["b", "h", "w", "r", "s", "c", "f"])
+sch.vectorize(["f"])
+sch.fuse_consumer_at("w", chain=True)
 sched = sch.schedule()
 
 comp = impl.get_compiler(
@@ -91,13 +93,17 @@ print(f"CODE: {res}")
 # CHECK-NEXT:                  relu[v_i, v_j, v_k, v_l] = T.max(T.float32(0.0), add[v_i, v_j, v_k, v_l])
 # CHECK-NEXT:  O = sch.get_sblock("conv")
 # CHECK-NEXT:  b, h, w, f, r, s, c, = sch.get_loops(O)
-# CHECK-NEXT:  O_F0 = sch.get_consumers(O)[0]
+# CHECK-NEXT:  O_F0 = sch.get_sblock("mul")
 # CHECK-NEXT:  O_F1 = sch.get_sblock("add")
 # CHECK-NEXT:  O_F2 = sch.get_sblock("relu")
-# CHECK-NEXT:  sch.reorder(b, h, w, f, r, s, c)
-# CHECK-NEXT:  sch.reverse_compute_at(O_F0, f)
-# CHECK-NEXT:  sch.reverse_compute_at(O_F1, f)
-# CHECK-NEXT:  sch.reverse_compute_at(O_F2, f)
+# CHECK-NEXT:  sch.reorder(b, h, w, r, s, c, f)
+# CHECK-NEXT:  sch.reverse_compute_at(O_F0, w, preserve_unit_loops=True)
+# CHECK-NEXT:  sch.vectorize(f)
+# CHECK-NEXT:  *_, mul_b, mul_h, mul_w, mul_f, = sch.get_loops(O_F0)
+# CHECK-NEXT:  sch.reorder(mul_f, mul_b, mul_h, mul_w)
+# CHECK-NEXT:  sch.vectorize(mul_f)
+# CHECK-NEXT:  sch.reverse_compute_inline(O_F1)
+# CHECK-NEXT:  sch.reverse_compute_inline(O_F2)
 # CHECK-NEXT:  sch = decompose_reduction_initializers(sch)
 # CHECK-NEXT:  
 # CHECK-NEXT:  # from tvm.script import ir as I
@@ -111,36 +117,28 @@ print(f"CODE: {res}")
 # CHECK-NEXT:          T.func_attr({"tirx.noalias": True})
 # CHECK-NEXT:          # with T.sblock("root"):
 # CHECK-NEXT:          conv = T.sblock_alloc_buffer((1, 8, 8, 16))
-# CHECK-NEXT:          mul = T.sblock_alloc_buffer((1, 8, 8, 16))
-# CHECK-NEXT:          add = T.sblock_alloc_buffer((1, 8, 8, 16))
-# CHECK-NEXT:          for b, h, w, f in T.grid(1, 8, 8, 16):
-# CHECK-NEXT:              with T.sblock("conv_init"):
-# CHECK-NEXT:                  v_b, v_h, v_w, v_f = T.axis.remap("SSSS", [b, h, w, f])
-# CHECK-NEXT:                  T.reads()
-# CHECK-NEXT:                  T.writes(conv[v_b, v_h, v_w, v_f])
-# CHECK-NEXT:                  conv[v_b, v_h, v_w, v_f] = T.float32(0.0)
-# CHECK-NEXT:              for r, s, c in T.grid(3, 3, 3):
-# CHECK-NEXT:                  with T.sblock("conv_update"):
-# CHECK-NEXT:                      v_b, v_h, v_w, v_f, v_r, v_s, v_c = T.axis.remap("SSSSRRR", [b, h, w, f, r, s, c])
-# CHECK-NEXT:                      T.reads(conv[v_b, v_h, v_w, v_f], _0[v_b, v_h + v_r, v_w + v_s, v_c], _1[v_r, v_s, v_c, v_f])
+# CHECK-NEXT:          for b, h, w in T.grid(1, 8, 8):
+# CHECK-NEXT:              for f_init in T.vectorized(16):
+# CHECK-NEXT:                  with T.sblock("conv_init"):
+# CHECK-NEXT:                      v_b, v_h, v_w, v_f = T.axis.remap("SSSS", [b, h, w, f_init])
+# CHECK-NEXT:                      T.reads()
 # CHECK-NEXT:                      T.writes(conv[v_b, v_h, v_w, v_f])
-# CHECK-NEXT:                      conv[v_b, v_h, v_w, v_f] = conv[v_b, v_h, v_w, v_f] + _0[v_b, v_h + v_r, v_w + v_s, v_c] * _1[v_r, v_s, v_c, v_f]
-# CHECK-NEXT:              with T.sblock("mul"):
-# CHECK-NEXT:                  v_i = T.axis.spatial(1, 0)
-# CHECK-NEXT:                  v_j, v_k, v_l = T.axis.remap("SSS", [h, w, f])
-# CHECK-NEXT:                  T.reads(conv[v_i, v_j, v_k, v_l], _2[v_l])
-# CHECK-NEXT:                  T.writes(mul[v_i, v_j, v_k, v_l])
-# CHECK-NEXT:                  mul[v_i, v_j, v_k, v_l] = conv[v_i, v_j, v_k, v_l] * _2[v_l]
-# CHECK-NEXT:              with T.sblock("add"):
-# CHECK-NEXT:                  v_i = T.axis.spatial(1, 0)
-# CHECK-NEXT:                  v_j, v_k, v_l = T.axis.remap("SSS", [h, w, f])
-# CHECK-NEXT:                  T.reads(mul[v_i, v_j, v_k, v_l], _3[v_l])
-# CHECK-NEXT:                  T.writes(add[v_i, v_j, v_k, v_l])
-# CHECK-NEXT:                  add[v_i, v_j, v_k, v_l] = mul[v_i, v_j, v_k, v_l] + _3[v_l]
-# CHECK-NEXT:              with T.sblock("relu"):
-# CHECK-NEXT:                  v_i = T.axis.spatial(1, 0)
-# CHECK-NEXT:                  v_j, v_k, v_l = T.axis.remap("SSS", [h, w, f])
-# CHECK-NEXT:                  T.reads(add[v_i, v_j, v_k, v_l])
-# CHECK-NEXT:                  T.writes(relu[v_i, v_j, v_k, v_l])
-# CHECK-NEXT:                  relu[v_i, v_j, v_k, v_l] = T.max(T.float32(0.0), add[v_i, v_j, v_k, v_l])
+# CHECK-NEXT:                      conv[v_b, v_h, v_w, v_f] = T.float32(0.0)
+# CHECK-NEXT:              for r, s, c in T.grid(3, 3, 3):
+# CHECK-NEXT:                  for f in T.vectorized(16):
+# CHECK-NEXT:                      with T.sblock("conv_update"):
+# CHECK-NEXT:                          v_b, v_h, v_w, v_f, v_r, v_s, v_c = T.axis.remap("SSSSRRR", [b, h, w, f, r, s, c])
+# CHECK-NEXT:                          T.reads(conv[v_b, v_h, v_w, v_f], _0[v_b, v_h + v_r, v_w + v_s, v_c], _1[v_r, v_s, v_c, v_f])
+# CHECK-NEXT:                          T.writes(conv[v_b, v_h, v_w, v_f])
+# CHECK-NEXT:                          conv[v_b, v_h, v_w, v_f] = conv[v_b, v_h, v_w, v_f] + _0[v_b, v_h + v_r, v_w + v_s, v_c] * _1[v_r, v_s, v_c, v_f]
+# CHECK-NEXT:              for ax3 in T.vectorized(16):
+# CHECK-NEXT:                  for ax0, ax1, ax2 in T.grid(1, 1, 1):
+# CHECK-NEXT:                      with T.sblock("mul"):
+# CHECK-NEXT:                          v_i = T.axis.spatial(1, ax0)
+# CHECK-NEXT:                          v_j = T.axis.spatial(8, h + ax1)
+# CHECK-NEXT:                          v_k = T.axis.spatial(8, w + ax2)
+# CHECK-NEXT:                          v_l = T.axis.spatial(16, ax3)
+# CHECK-NEXT:                          T.reads(conv[v_i, v_j, v_k, v_l], _2[v_l], _3[v_l])
+# CHECK-NEXT:                          T.writes(relu[v_i, v_j, v_k, v_l])
+# CHECK-NEXT:                          relu[v_i, v_j, v_k, v_l] = T.max(T.float32(0.0), conv[v_i, v_j, v_k, v_l] * _2[v_l] + _3[v_l])
 # CHECK-NEXT:  CODE: 0
