@@ -125,6 +125,7 @@ jobs:
         if: steps.test-cache.outputs.hit != 'true' && runner.os == 'Linux'
         # Note: package cache with awalsh128/cache-apt-pkgs-action does not work correctly, use standard install.
         run: |
+          sudo apt update
           sudo apt install -y build-essential libomp5 binutils-aarch64-linux-gnu binutils-x86-64-linux-gnu libpfm4-dev
       - name: Install macOS Packages
         if: steps.test-cache.outputs.hit != 'true' && runner.os == 'macOs'
