@@ -17,6 +17,7 @@ from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
 from xtc.schedules.loop_nest_builder import LoopNestBuilder
+from xtc.graphs.xtc.graph import XTCGraph
 import xtc.backends.tvm as backend
 import xtc.itf as itf
 
@@ -42,11 +43,33 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         obj_var: str = "obj",
         sch_var: str = "sch",
         outf: TextIO = sys.stdout,
+        graph: XTCGraph | None = None,
     ):
         self._op = op
         self._obj_var = obj_var
         self._sch_var = sch_var
         self._outf = outf
+        self._graph = graph
+
+    def _has_graph_consumer(self) -> bool:
+        """Whether a downstream graph node consumes the output of the op.
+
+        The cast stage is not a graph node: with a cast stage the first
+        block consumer of the op output is the cast block.
+        """
+        if self._graph is None or self._op.name is None:
+            return False
+        node = next(
+            (n for n in self._graph.nodes.values() if n.name == self._op.name),
+            None,
+        )
+        if node is None:
+            return False
+        return any(
+            node.uid in other.inputs
+            for other in self._graph.nodes.values()
+            if other.uid != node.uid
+        )
 
     def _dump_schedule(self, sched: LoopNest):
         root = sched.root_node
@@ -58,7 +81,6 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         print(f'{block} = {sch}.get_sblock("{self._op.name}")', file=outf)
         dims = sched.abstract_dims
         self._dump_schedule_node(block, dims, sched, root)
-        self._dump_cast_schedule(root, sched)
         print(
             f"{sch} = decompose_reduction_initializers({sch})",
             file=outf,
@@ -87,28 +109,20 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             )
         return axes
 
-    def _dump_cast_schedule(self, node: LoopNestNode, sched: LoopNest) -> None:
-        """Mirror the schedule on the cast stage of mixed type computation.
+    def _epilogue_axis(self, node: LoopNestNode, reorder: list[str]) -> str | None:
+        """Innermost spatial loop outside of the reduction loops, if any."""
+        spatial = set(self._op.operator.dims("P"))
+        tile_root = {axis: dim for dim, tiles in node.tiles.items() for axis in tiles}
 
-        The cast stage has the spatial dims of the operation only, without
-        gpu thread bindings it stays on the host side where the tvm
-        pipeline cannot lower its casts and the compilation fails. Replay
-        the schedule of the main block on the cast stage: tiles, loop
-        order, block/thread mapping, split, unroll, vectorize and
-        parallelization, restricted to the spatial dims of the cast stage.
-        """
-        # TODO: Currently has_cast_stage depend of the attribute acc_dtype
-        # if it is added to operator that does not do the cast it will do an error
-        if not self._op.operator.has_cast_stage():
-            return
-        block = "O_cast"
-        sch = self._sch_var
-        outf = self._outf
-        spatial_dims = list(self._op.operator.dims("P"))
-        print(f'{block} = {sch}.get_sblock("{self._op.name}_cast")', file=outf)
-        self._dump_schedule_node(
-            block, spatial_dims, sched, node, cast_mode=True, cast_root=True
+        def is_spatial(axis: str) -> bool:
+            return tile_root.get(axis, axis) in spatial
+
+        reduction = next((a for a in reorder if not is_spatial(a)), None)
+        outer_axes = (
+            reorder if reduction is None else reorder[: reorder.index(reduction)]
         )
+        spatial_axes = [a for a in outer_axes if is_spatial(a)]
+        return spatial_axes[-1] if spatial_axes else None
 
     def _dump_schedule_node(
         self,
@@ -116,16 +130,23 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         dims: list[str],
         sched: LoopNest,
         node: LoopNestNode,
-        cast_mode: bool = False,
-        cast_root: bool = False,
     ):
         assert node is not None, "unexpected undefined node"
         sch = self._sch_var
         outf = self._outf
+        # We use epilogue for the cast to another dtype
+        cast_stage = self._op.operator.has_cast_stage()
+        epilogue = cast_stage or bool(node.gpu_block and node.fuse_consumer_at)
+        epilogue_stage = epilogue and not node.buffer_at
+        fuse_cast_chain = (
+            cast_stage and node.fuse_consumer_at and self._has_graph_consumer()
+        )
         print(f"{', '.join(dims)}, = {sch}.get_loops({block})", file=outf)
-        if node.fuse_consumer_at and not cast_mode:
+        if node.fuse_consumer_at or cast_stage:
             print(f"O_F0 = {sch}.get_consumers({block})[0]", file=outf)
-        if node.pack_at and not cast_mode:
+            if fuse_cast_chain:
+                print(f"O_F1 = {sch}.get_consumers(O_F0)[0]", file=outf)
+        if node.pack_at:
             scope_of = {
                 inp_idx: (mtype if mtype is not None else "global")
                 for inp in node.pack_at.values()
@@ -136,11 +157,14 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                     f'I_R{inp_idx} = {sch}.cache_read({block}, {inp_idx}, "{scope}")',
                     file=outf,
                 )
-        if node.buffer_at and not cast_mode:
+        if node.buffer_at:
             wscope = next(iter(node.buffer_at.values()))
             wscope = wscope if wscope is not None else "global"
             print(f'O_W0 = {sch}.cache_write({block}, 0, "{wscope}")', file=outf)
-        if node.fuse_producer_at and not cast_mode:
+        elif epilogue_stage:
+            wscope = "local" if node.gpu_block else "global"
+            print(f'O_W0 = {sch}.cache_write({block}, 0, "{wscope}")', file=outf)
+        if node.fuse_producer_at:
             producers = list({idx: None for idx in node.fuse_producer_at.values()})
             for prod_idx in producers:
                 print(
@@ -152,60 +176,21 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         reorder = outer + axes
         split_axis: str | None = None
         if node.splits:
-            maybe_axis = list(node.splits)[0]
-            if not cast_mode or maybe_axis in axes:
-                split_axis = maybe_axis
-                reorder = outer + [split_axis] + axes
+            split_axis = list(node.splits)[0]
+            reorder = outer + [split_axis] + axes
         reorder = list(dict.fromkeys(reorder))
         inner = [axis for axis in reorder if axis not in outer]
         print(f"{sch}.reorder({', '.join(reorder)})", file=outf)
-        if cast_mode:
-            # the reduction dims are not part of the cast stage, only
-            # schedule the axes derived from its spatial dims
-            cast_axes = set(axes)
-            if split_axis is not None and split_axis in axes:
-                cast_axes.add(split_axis)
-            for i, gpu_axis in enumerate(node.gpu_block):
-                if gpu_axis in cast_axes:
-                    print(
-                        f"{sch}.bind({gpu_axis}, 'blockIdx.{_GPU_DIM[i]}')",
-                        file=outf,
-                    )
-            if node.gpu_block:
-                for i, gpu_axis in enumerate(node.gpu_thread):
-                    if gpu_axis in cast_axes:
-                        print(
-                            f"{sch}.bind({gpu_axis}, 'threadIdx.{_GPU_DIM[i]}')",
-                            file=outf,
-                        )
-            for u_axis, _ in node.unroll.items():
-                if u_axis in cast_axes:
-                    print(f"{sch}.unroll({u_axis})", file=outf)
-            for v_axis in node.vectorize:
-                if v_axis in cast_axes:
-                    print(f"{sch}.vectorize({v_axis})", file=outf)
-            if node.parallelize:
-                parallelize = [axis for axis in node.parallelize if axis in cast_axes]
-                if parallelize:
-                    if len(parallelize) > 1:
-                        print(
-                            f"{parallelize[-1]} = {sch}.fuse({', '.join(parallelize)})",
-                            file=outf,
-                        )
-                    print(f"{sch}.parallel({parallelize[-1]})", file=outf)
-        else:
-            for i, gpu_axis in enumerate(node.gpu_block):
-                print(f"{sch}.bind({gpu_axis}, 'blockIdx.{_GPU_DIM[i]}')", file=outf)
-            # If there is no block there should be any gpu thread either
-            if node.gpu_block:
-                for i, gpu_axis in enumerate(node.gpu_thread):
-                    print(
-                        f"{sch}.bind({gpu_axis}, 'threadIdx.{_GPU_DIM[i]}')", file=outf
-                    )
-        if node.buffer_at and not cast_mode:
+        for i, gpu_axis in enumerate(node.gpu_block):
+            print(f"{sch}.bind({gpu_axis}, 'blockIdx.{_GPU_DIM[i]}')", file=outf)
+        # If there is no block there should be any gpu thread either
+        if node.gpu_block:
+            for i, gpu_axis in enumerate(node.gpu_thread):
+                print(f"{sch}.bind({gpu_axis}, 'threadIdx.{_GPU_DIM[i]}')", file=outf)
+        if node.buffer_at:
             for axis in node.buffer_at:
                 print(f"{sch}.reverse_compute_at(O_W0, {axis})", file=outf)
-        if node.pack_at and not cast_mode:
+        if node.pack_at:
             for axis, v in node.pack_at.items():
                 # FIXME: If the target is not nvgpu and is shared do not do the async copy
                 pipeline_async = False
@@ -227,30 +212,39 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                         pipeline_async = True
                 if pipeline_async:
                     self._dump_async_copy_annotations(node, axis)
-        if node.fuse_producer_at and not cast_mode:
+        if node.fuse_producer_at:
             for axis, prod_idx in node.fuse_producer_at.items():
                 print(f"{sch}.compute_at(I_F{prod_idx}, {axis})", file=outf)
-        if node.fuse_consumer_at and not cast_mode:
+        if epilogue:
+            if epilogue_stage:
+                place_axes = list(node.fuse_consumer_at)
+                if not place_axes:
+                    default_axis = self._epilogue_axis(node, reorder)
+                    if default_axis is not None:
+                        place_axes = [default_axis]
+                for axis in place_axes:
+                    print(f"{sch}.reverse_compute_at(O_W0, {axis})", file=outf)
+            print(f"{sch}.reverse_compute_inline(O_F0)", file=outf)
+            if fuse_cast_chain:
+                print(f"{sch}.reverse_compute_inline(O_F1)", file=outf)
+        elif node.fuse_consumer_at:
             for axis in node.fuse_consumer_at:
                 print(f"{sch}.reverse_compute_at(O_F0, {axis})", file=outf)
-        if not cast_mode:
-            for u_axis, u_factor in node.unroll.items():
-                print(f"{sch}.unroll({u_axis})", file=outf)
-            for v_axis in node.vectorize:
-                print(f"{sch}.vectorize({v_axis})", file=outf)
-            if node.parallelize:
-                if len(node.parallelize) > 1:
-                    print(
-                        f"{node.parallelize[-1]} = {sch}.fuse({', '.join(node.parallelize)})",
-                        file=outf,
-                    )
+        for u_axis, u_factor in node.unroll.items():
+            print(f"{sch}.unroll({u_axis})", file=outf)
+        for v_axis in node.vectorize:
+            print(f"{sch}.vectorize({v_axis})", file=outf)
+        if node.parallelize:
+            if len(node.parallelize) > 1:
                 print(
-                    f"{sch}.parallel({node.parallelize[-1]})",
+                    f"{node.parallelize[-1]} = {sch}.fuse({', '.join(node.parallelize)})",
                     file=outf,
                 )
+            print(
+                f"{sch}.parallel({node.parallelize[-1]})",
+                file=outf,
+            )
         for external_axis, symbol in node.external_at.items():
-            if cast_mode:
-                continue
             print(
                 f"{sch} = externalize_tile_below({sch}, {block}, "
                 f"{external_axis}, {symbol!r})",
@@ -275,7 +269,6 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                     inner,
                     sched,
                     node.children[idx],
-                    cast_mode,
                 )
 
     def _gpu_thread_extents(self, node: LoopNestNode) -> list[int]:
@@ -528,7 +521,10 @@ class TVMScheduler(itf.schd.Scheduler):
 
     def _emit_schedule_code(self) -> str:
         io = StringIO()
-        emitter = TVMScheduleEmitterTIR(op=self._op, outf=io)
+        # A backend built from a single operation has no graph
+        graph = self._backend._graph
+        graph = graph if isinstance(graph, XTCGraph) else None
+        emitter = TVMScheduleEmitterTIR(op=self._op, outf=io, graph=graph)
         emitter.emit(self)
         return io.getvalue()
 
