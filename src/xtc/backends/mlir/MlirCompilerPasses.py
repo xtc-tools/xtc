@@ -910,8 +910,7 @@ class MlirProgramInsertTransformPass:
     ):
         with InsertionPoint(transform.ApplyPatternsOp(sched_state.handle).patterns):
             memref.ApplyFoldMemrefAliasOpsPatternsOp()
-        for input_idx in schedule.packed_buffers[loop_name]:
-            input, pack_type, pad, alignment = input_idx
+        for input_idx, pack_type, _, _ in schedule.packed_buffers[loop_name]:
             if "sdist" in self._mlir_program.mlir_extensions and pack_type is None:
                 assert sdist_transform is not None
                 sdist_transform.SDistLocalBufferAtOp(
