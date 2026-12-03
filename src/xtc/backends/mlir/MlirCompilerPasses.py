@@ -910,12 +910,12 @@ class MlirProgramInsertTransformPass:
     ):
         with InsertionPoint(transform.ApplyPatternsOp(sched_state.handle).patterns):
             memref.ApplyFoldMemrefAliasOpsPatternsOp()
-        for input_idx, pack_type, _, _ in schedule.packed_buffers[loop_name]:
-            if "sdist" in self._mlir_program.mlir_extensions and pack_type is None:
+        for pack in schedule.packed_buffers[loop_name]:
+            if "sdist" in self._mlir_program.mlir_extensions and pack.mtype is None:
                 assert sdist_transform is not None
                 sdist_transform.SDistLocalBufferAtOp(
                     target=sched_state.handle,
-                    input_idx=input_idx,
+                    input_idx=pack.input_idx,
                 )
 
     def _collect_fused_producers(self, unscheduled_handles: set[str | None]):
@@ -1037,9 +1037,9 @@ class MlirProgramInsertTransformPass:
                 block_dims=block_dims,
             )
         if any(
-            pack_type == "shared"
-            for loop_name, packs in schedule.packed_buffers.items()
-            for input, pack_type, pad, align in packs
+            pack.mtype == "shared"
+            for packs in schedule.packed_buffers.values()
+            for pack in packs
         ):
             self._pack_buffer_shared(schedule, sched_state, new_loop)
 
@@ -1098,13 +1098,13 @@ class MlirProgramInsertTransformPass:
                 target=target,
                 op_attrs={loop_name: UnitAttr.get()},
             )
-            for input, pack_type, pad, align in packs:
-                if pack_type == "shared":
+            for pack in packs:
+                if pack.mtype == "shared":
                     xtc_transform.PromoteSharedMemoryOp(
                         launch,
                         loop,
-                        input,
-                        alignment=align,
+                        pack.input_idx,
+                        alignment=pack.alignment,
                         target=self._target.name(),
                     )
 

@@ -23,6 +23,25 @@ def toliteral(s: str) -> literal:
     return s
 
 
+@dataclass(frozen=True, kw_only=True)
+class PackDecl:
+    """AST Type: a pack declaration.
+
+    Attributes:
+        matrix: The input buffer index, or the matrix name.
+        mtype: The memory type. None means default memory type.
+        pad: Whether padding is enabled, or the name of the parameter
+            enabling it.
+        alignment: The number of elements per async copy chunk, or None for
+            no async copy.
+    """
+
+    matrix: literal
+    mtype: str | None = None
+    pad: bool | str = False
+    alignment: int | None = None
+
+
 @dataclass(frozen=True)
 class Annotations:
     """AST Type : annotations that can be applied to a loop.
@@ -36,9 +55,7 @@ class Annotations:
         buffer: The memory type for the buffer. None means default memory type.
             Only meaningful when buffer_specified is True.
         buffer_specified: True if buffer was explicitly requested.
-        pack: Pack configuration as (input_idx, mtype, pad, alignment). mtype is
-            None for default, alignment is the number of elements per async
-            copy chunk (None for no async copy).
+        pack: Pack configuration. None means no packing.
             Only meaningful when pack_specified is True.
         pack_specified: True if pack was explicitly requested.
         fuse_producer: the input_idx for the operand to fuse, None if not requested.
@@ -51,7 +68,7 @@ class Annotations:
     parallelize: bool | str = False
     buffer: str | None = None
     buffer_specified: bool = False
-    pack: tuple[literal, str | None, bool | str, int | None] | None = None
+    pack: PackDecl | None = None
     pack_specified: bool = False
     fuse_producer: int | None = None
     fuse_consumer: bool | None = False
@@ -182,7 +199,7 @@ class ScheduleParser:
         parallelize: bool | str = False
         buffer: str | None = None
         buffer_specified = False
-        pack: tuple[literal, str | None, bool | str, int | None] | None = None
+        pack: PackDecl | None = None
         pack_specified = False
         fuse_producer: int | None = None
         fuse_consumer: bool = False
@@ -352,13 +369,11 @@ class ScheduleParser:
             gpu_warp=gpu_warp,
         )
 
-    def _parse_pack_param(
-        self, param: Any, context: str
-    ) -> tuple[literal, str | None, bool | str, int | None] | None:
-        """Parse pack parameter into (input_idx, mtype, pad, alignment) tuple."""
+    def _parse_pack_param(self, param: Any, context: str) -> PackDecl:
+        """Parse pack parameter (input_idx, mtype, pad[, alignment])."""
 
         if param is None:
-            return (context, None, False, None)
+            return PackDecl(matrix=context)
 
         if not isinstance(param, (list, tuple)) or len(param) not in (3, 4):
             raise ScheduleParseError(
@@ -392,7 +407,7 @@ class ScheduleParser:
         if mtype == "default":
             mtype = None
 
-        return (input_idx, mtype, pad, alignment)
+        return PackDecl(matrix=input_idx, mtype=mtype, pad=pad, alignment=alignment)
 
     def _parse_split_syntax(
         self, declaration: str

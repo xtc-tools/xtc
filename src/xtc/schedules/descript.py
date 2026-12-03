@@ -16,6 +16,7 @@ from xtc.schedules.parameter_loop_nest import (
 )
 
 from .exceptions import ScheduleInterpretError
+from .pack_spec import ParameterPackSpec
 from .parsing import (
     ScheduleParser,
     ScheduleSpec,
@@ -385,18 +386,23 @@ class ScheduleInterpreter:
             node.buffer_at[loop_name] = annotations.buffer
 
         if annotations.pack_specified and annotations.pack is not None:
-            input_matrix, mtype, pad, alignment = annotations.pack
-            if isinstance(input_matrix, str):
-                idx = self.abstract_matrix.index(input_matrix)
-                if idx == len(self.abstract_matrix) - 1:
-                    node.buffer_at[loop_name] = mtype
-                else:
-                    node.pack_at.setdefault(loop_name, []).append(
-                        (idx, mtype, pad, alignment)
-                    )
+            pack = annotations.pack
+            is_output = False
+            if isinstance(pack.matrix, str):
+                input_idx = self.abstract_matrix.index(pack.matrix)
+                is_output = input_idx == len(self.abstract_matrix) - 1
+            else:
+                input_idx = pack.matrix
+            if is_output:
+                node.buffer_at[loop_name] = pack.mtype
             else:
                 node.pack_at.setdefault(loop_name, []).append(
-                    (input_matrix, mtype, pad, alignment)
+                    ParameterPackSpec(
+                        input_idx=input_idx,
+                        mtype=pack.mtype,
+                        pad=pack.pad,
+                        alignment=pack.alignment,
+                    )
                 )
 
         if annotations.fuse_producer is not None:
@@ -556,13 +562,13 @@ class Descript:
             scheduler.buffer_at(axis, mtype=mtype, root=root)
 
         for axis, packs in node.pack_at.items():
-            for input_idx, mtype, pad, alignment in packs:
+            for pack in packs:
                 scheduler.pack_at(
                     axis,
-                    input_idx,
-                    mtype=mtype,
-                    pad=pad,
-                    alignment=alignment,
+                    pack.input_idx,
+                    mtype=pack.mtype,
+                    pad=pack.pad,
+                    alignment=pack.alignment,
                     root=root,
                 )
 

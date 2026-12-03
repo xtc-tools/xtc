@@ -14,6 +14,7 @@ from copy import deepcopy
 
 from xtc.utils.math import pow2divisor
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
+from xtc.schedules.pack_spec import PackSpec
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
 from xtc.schedules.loop_nest_builder import LoopNestBuilder
@@ -127,9 +128,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             print(f"O_F0 = {sch}.get_consumers({block})[0]", file=outf)
         if node.pack_at and not cast_mode:
             scope_of = {
-                inp_idx: (mtype if mtype is not None else "global")
-                for inp in node.pack_at.values()
-                for inp_idx, mtype, _, _ in inp
+                pack.input_idx: (pack.mtype if pack.mtype is not None else "global")
+                for packs in node.pack_at.values()
+                for pack in packs
             }
             for inp_idx, scope in scope_of.items():
                 print(
@@ -206,13 +207,14 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             for axis in node.buffer_at:
                 print(f"{sch}.reverse_compute_at(O_W0, {axis})", file=outf)
         if node.pack_at and not cast_mode:
-            for axis, v in node.pack_at.items():
+            for axis, packs in node.pack_at.items():
                 # FIXME: If the target is not nvgpu and is shared do not do the async copy
                 pipeline_async = False
-                for inp_idx, mtype, pad, alignment in v:
+                for pack in packs:
+                    inp_idx = pack.input_idx
                     print(f"{sch}.compute_at(I_R{inp_idx}, {axis})", file=outf)
                     dim, factor, offset = tvm_cache_read_factor_offset(
-                        self._op, inp_idx, pad
+                        self._op, inp_idx, pack.pad
                     )
                     if factor != 0:
                         print(
@@ -220,9 +222,12 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                             f"axis={dim}, factor={factor}, offset={offset})",
                             file=outf,
                         )
-                    if mtype in ("shared", "shared.dyn") and alignment is not None:
+                    if (
+                        pack.mtype in ("shared", "shared.dyn")
+                        and pack.alignment is not None
+                    ):
                         self._dump_async_copy_distribution(
-                            node, inp_idx, mtype, alignment
+                            node, inp_idx, pack.mtype, pack.alignment
                         )
                         pipeline_async = True
                 if pipeline_async:
@@ -346,10 +351,10 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         sch = self._sch_var
         outf = self._outf
 
-        def is_async(mtype: str | None, alignment: int | None) -> bool:
-            return mtype in ("shared", "shared.dyn") and alignment is not None
+        def is_async(pack: PackSpec) -> bool:
+            return pack.mtype in ("shared", "shared.dyn") and pack.alignment is not None
 
-        if not any(is_async(mtype, alignment) for _, mtype, _, alignment in packs):
+        if not any(is_async(pack) for pack in packs):
             # No shared, aligned copy: nothing to pipeline
             return
         if not node.interchange or axis == node.interchange[-1]:
@@ -364,9 +369,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             return
         if any(baxis in node.gpu_thread for baxis in node.buffer_at):
             return
-        stage = [
-            0 if is_async(mtype, alignment) else 1 for _, mtype, _, alignment in packs
-        ] + [1]
+        stage = [0 if is_async(pack) else 1 for pack in packs] + [1]
         order = list(range(len(packs) + 1))
         print(f'{sch}.annotate({axis}, "software_pipeline_stage", {stage})', file=outf)
         print(f'{sch}.annotate({axis}, "software_pipeline_order", {order})', file=outf)

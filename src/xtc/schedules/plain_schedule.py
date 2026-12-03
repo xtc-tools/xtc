@@ -11,6 +11,7 @@ from copy import deepcopy
 
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.loop_names import make_loop_name, basename
+from xtc.schedules.pack_spec import PackSpec
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,7 @@ class PlainNodeSchedule:
     vectorization: list[str]
     parallelization: list[str]
     unrolling: dict[str, int]
-    packed_buffers: dict[str, list[tuple[int, str | None, bool, int | None]]]
+    packed_buffers: dict[str, list[PackSpec]]
     write_buffers: dict[str, list[str | None]]
     memory_mesh: dict[str, int]
     processor_mesh: dict[str, int]
@@ -113,9 +114,7 @@ class PlainNodeScheduler:
         self.vectorization_sizes: dict[str, int] = {}
         self.parallelization: list[str] = []
         self.unrolling: dict[str, int] = {}
-        self.packed_buffers: dict[
-            str, list[tuple[int, str | None, bool, int | None]]
-        ] = {}
+        self.packed_buffers: dict[str, list[PackSpec]] = {}
         self.write_buffers: dict[str, list[str | None]] = {}
         self.memory_mesh: dict[str, int] = {}
         self.processor_mesh: dict[str, int] = {}
@@ -243,7 +242,14 @@ class PlainNodeScheduler:
         pack_axis = make_loop_name(root, axis)
         if pack_axis not in self.packed_buffers:
             self.packed_buffers[pack_axis] = []
-        self.packed_buffers[pack_axis].append((input_idx, mtype, pad, alignment))
+        self.packed_buffers[pack_axis].append(
+            PackSpec(
+                input_idx=input_idx,
+                mtype=mtype,
+                pad=pad,
+                alignment=alignment,
+            )
+        )
 
     def define_memory_mesh(self, axes: dict[str, int]):
         assert len(self.memory_mesh) == 0, "Memory mesh has already been defined"
