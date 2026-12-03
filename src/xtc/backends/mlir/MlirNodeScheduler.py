@@ -81,8 +81,9 @@ class MlirNodeScheduler:
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ):
-        self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root)
+        self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root, layout)
 
     def define_memory_mesh(self, axes: dict[str, int]):
         self._plain_sch.define_memory_mesh(axes)

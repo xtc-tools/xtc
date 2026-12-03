@@ -73,7 +73,7 @@ elif "--pack" in sys.argv:
     spec = {
         "i": {"parallelize": True},
         "k": {"pack": (0, "default", False)},
-        "j": {"pack": (1, "shared", True)},
+        "j": {"pack": (1, "shared", True), "layout": "(k,j)->(j,k,j#jR)"},
         "j#16": {"vectorize": True},
     }
     ast = parser.parse(spec)
@@ -157,7 +157,7 @@ elif "--gpu-warp-lane" in sys.argv:
 
 # CHECK-PACK:      loop i  // parallelized
 # CHECK-PACK-NEXT:   loop k  // pack([(0)])
-# CHECK-PACK-NEXT:     loop j  // pack([(1, shared, pad)])
+# CHECK-PACK-NEXT:     loop j  // pack([(1, shared, pad, layout=(k,j)->(j,k,j#jR))])
 # CHECK-PACK-NEXT:       tile(j, 16)  // vectorized
 # CHECK-PACK-NEXT:         ...
 

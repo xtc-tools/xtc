@@ -317,7 +317,10 @@ class JIRScheduler(itf.schd.Scheduler):
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ) -> None:
+        if layout is not None:
+            raise NotImplementedError("JIR: pack_at layout is not supported yet")
         assert mtype is None or mtype == "local"
         # TODO: not implemented for now
         pass

@@ -575,11 +575,14 @@ class TVMScheduler(itf.schd.Scheduler):
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ) -> None:
         assert mtype is None or mtype in _TVM_MEM_SCOPES
         assert input_idx >= 0 and input_idx < len(self._op.np_inputs_spec())
         assert alignment is None or alignment > 0
-        self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root)
+        if layout is not None:
+            raise NotImplementedError("TVM: pack_at layout is not supported yet")
+        self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root, layout)
 
     @override
     def vectorize(

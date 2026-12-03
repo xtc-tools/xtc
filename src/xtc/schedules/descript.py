@@ -394,6 +394,10 @@ class ScheduleInterpreter:
             else:
                 input_idx = pack.matrix
             if is_output:
+                if pack.layout is not None:
+                    raise ScheduleInterpretError(
+                        f"{pack.matrix}: the output buffer cannot have a layout."
+                    )
                 node.buffer_at[loop_name] = pack.mtype
             else:
                 node.pack_at.setdefault(loop_name, []).append(
@@ -402,6 +406,7 @@ class ScheduleInterpreter:
                         mtype=pack.mtype,
                         pad=pack.pad,
                         alignment=pack.alignment,
+                        layout=pack.layout,
                     )
                 )
 
@@ -570,6 +575,7 @@ class Descript:
                     pad=pack.pad,
                     alignment=pack.alignment,
                     root=root,
+                    layout=str(pack.layout) if pack.layout is not None else None,
                 )
 
         for axis, input_idx in node.fuse_producer_at.items():

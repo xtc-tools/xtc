@@ -11,6 +11,7 @@ from copy import deepcopy
 
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.loop_names import make_loop_name, basename
+from xtc.schedules.layout import parse_layout
 from xtc.schedules.pack_spec import PackSpec
 
 
@@ -238,7 +239,12 @@ class PlainNodeScheduler:
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ):
+        # There are no parameters in a plain schedule
+        pack_layout = (
+            parse_layout(layout).apply_sample({}) if layout is not None else None
+        )
         pack_axis = make_loop_name(root, axis)
         if pack_axis not in self.packed_buffers:
             self.packed_buffers[pack_axis] = []
@@ -248,6 +254,7 @@ class PlainNodeScheduler:
                 mtype=mtype,
                 pad=pad,
                 alignment=alignment,
+                layout=pack_layout,
             )
         )
 
