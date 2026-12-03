@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from .exceptions import ScheduleValidationError
-from .pack_spec import PackSpec
+from .pack_spec import PackSpec, format_pack
 
 
 @dataclass(frozen=True)
@@ -243,17 +243,7 @@ class LoopNestNode(Node["LoopNestNode"]):
             else:
                 annotations.append("buffer")
         if loop_name in self.pack_at:
-            parts = []
-            for pack in self.pack_at[loop_name]:
-                part = "(" + str(pack.input_idx)
-                if pack.mtype is not None:
-                    part += ", " + str(pack.mtype)
-                if pack.pad:
-                    part += ", pad"
-                if pack.alignment is not None:
-                    part += f", align={pack.alignment}"
-                part += ")"
-                parts.append(part)
+            parts = [format_pack(pack) for pack in self.pack_at[loop_name]]
             annotations.append(f"pack([{', '.join(parts)}])")
         if loop_name in self.fuse_producer_at:
             prod_idx = self.fuse_producer_at[loop_name]

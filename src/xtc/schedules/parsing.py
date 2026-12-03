@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 from typing import Any
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import strictyaml
 from typing_extensions import override
 
 from .exceptions import ScheduleParseError
+from .layout import Layout, parse_layout
 
 literal = int | str
 _GPU_DIM = {"x": 0, "y": 1, "z": 2}
@@ -34,12 +35,15 @@ class PackDecl:
             enabling it.
         alignment: The number of elements per async copy chunk, or None for
             no async copy.
+        layout: The layout of the packed buffer, or None to keep the
+            dimensions in storage order.
     """
 
     matrix: literal
     mtype: str | None = None
     pad: bool | str = False
     alignment: int | None = None
+    layout: Layout | None = None
 
 
 @dataclass(frozen=True)
@@ -201,6 +205,7 @@ class ScheduleParser:
         buffer_specified = False
         pack: PackDecl | None = None
         pack_specified = False
+        layout: Layout | None = None
         fuse_producer: int | None = None
         fuse_consumer: bool = False
         partial = False
@@ -251,6 +256,8 @@ class ScheduleParser:
                 case "pack":
                     pack = self._parse_pack_param(param, context)
                     pack_specified = True
+                case "layout":
+                    layout = self._parse_layout_param(param, context)
                 case "fuse_producer":
                     if param is None:
                         fuse_producer = None
@@ -345,6 +352,13 @@ class ScheduleParser:
         if partial and full:
             raise ScheduleParseError(f"{context} has both annotations full and partial")
 
+        if layout is not None:
+            if pack is None:
+                raise ScheduleParseError(
+                    f'`{{"layout" = {layout}}}` on {context}: layout requires pack.'
+                )
+            pack = replace(pack, layout=layout)
+
         assert isinstance(gpu_lane, int) or gpu_lane is None
         assert isinstance(gpu_warp, int) or gpu_warp is None
         assert isinstance(gpu_block, int) or gpu_block is None
@@ -368,6 +382,17 @@ class ScheduleParser:
             gpu_lane=gpu_lane,
             gpu_warp=gpu_warp,
         )
+
+    def _parse_layout_param(self, param: Any, context: str) -> Layout:
+        """Parse layout parameter, such as "(k,j)->(j,k,j#16)"."""
+        if not isinstance(param, str):
+            raise ScheduleParseError(
+                f'`{{"layout" = {param}}}` on {context}: layout should be a string.'
+            )
+        try:
+            return parse_layout(param)
+        except ScheduleParseError as e:
+            raise ScheduleParseError(f"on {context}: {e}") from e
 
     def _parse_pack_param(self, param: Any, context: str) -> PackDecl:
         """Parse pack parameter (input_idx, mtype, pad[, alignment])."""

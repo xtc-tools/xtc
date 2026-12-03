@@ -226,6 +226,7 @@ class Scheduler(ABC):
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ) -> None:
         """Create a packed read buffer at a given level.
 
@@ -238,6 +239,8 @@ class Scheduler(ABC):
         distributed across the gpu threads and vectorized to that many
         elements per chunk, lowered to cp.async (the chunk must copy 4, 8
         or 16 bytes). Without an alignment there is no async copy.
+        The layout maps the dimensions of the input to the dimensions of the
+        packed buffer, defaults to the dimensions of the input.
 
         Args:
             axis: localisation of the write buffer
@@ -246,6 +249,7 @@ class Scheduler(ABC):
             pad: whether to add padding or not
             alignment: number of elements per async copy chunk
             root: the parent split (or the operator's absolute root)
+            layout: layout of the packed buffer
         """
         ...
 

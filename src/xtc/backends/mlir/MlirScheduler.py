@@ -158,7 +158,10 @@ class MlirScheduler(itf.schd.Scheduler):
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ) -> None:
+        if layout is not None:
+            raise NotImplementedError("MLIR: pack_at layout is not supported yet")
         # The current implemntation exclusively rely on SDist, but upstream
         # transform dialect may be used for some cases.
         assert mtype is None or mtype in ("global", "local", "shared")
@@ -172,7 +175,7 @@ class MlirScheduler(itf.schd.Scheduler):
         else:
             self._require_extension("sdist")
         self._current_scheduler.pack_at(
-            axis, input_idx, mtype, pad, alignment, root=root
+            axis, input_idx, mtype, pad, alignment, root=root, layout=layout
         )
 
     @override
