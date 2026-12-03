@@ -3,7 +3,7 @@
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
 from typing_extensions import override
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, fields
 
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
@@ -124,7 +124,10 @@ class MlirNodeScheduler:
 
     def get_node_schedule(self) -> MlirNodeSchedule:
         plain_schedule = self._plain_sch.get_plain_schedule()
-        return MlirNodeSchedule(**asdict(plain_schedule))
+        # Not asdict, which would also convert the nested dataclasses
+        return MlirNodeSchedule(
+            **{f.name: getattr(plain_schedule, f.name) for f in fields(plain_schedule)}
+        )
 
     @override
     def __str__(self) -> str:
