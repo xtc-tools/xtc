@@ -5,7 +5,7 @@
 from dataclasses import dataclass
 
 from mlir import ir
-from mlir.dialects import transform
+from mlir.dialects import linalg, transform
 from mlir.dialects.transform import (
     NamedSequenceOp,
     structured,
@@ -33,6 +33,7 @@ from mlir.dialects.transform import SplitHandleOp
 from mlir.ir import (
     Location,
     InsertionPoint,
+    OpView,
     UnitAttr,
     OpResult,
     Attribute,
@@ -50,7 +51,9 @@ except ImportError:
     sdist_transform = None
     pass
 
+from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.loop_names import make_loop_name, parent_name, basename
+from xtc.schedules.consumer_fusion import OpAccess, consumer_chain, consumer_schedule
 from xtc.utils.ext_tools import transform_opts
 
 from .MlirProgram import RawMlirProgram
@@ -277,17 +280,11 @@ class MlirProgramInsertTransformPass:
                 handle = scheduling_state.handle
 
                 if schedule.fused_consumers:
-                    # Fuse the casting if only there is a fuse
-                    if cast_sched_check:
-                        cast_sched = schedules_by_ident.get(
-                            f"{schedule.node_ident}cast_"
-                        )
-                        assert cast_sched is not None
-                        self._fuse_cast_into_loops(
-                            schedule, cast_sched, scheduling_state
-                        )
                     self._fuse_consumers_into_loops(
-                        schedule, scheduling_state, unscheduled_handles
+                        schedule,
+                        scheduling_state,
+                        unscheduled_handles,
+                        schedules_by_ident,
                     )
 
         assert handle, "At least 1 operation should have been processed"
@@ -482,6 +479,7 @@ class MlirProgramInsertTransformPass:
         schedule: MlirNodeSchedule,
         sched_state: SchedulingState,
         unscheduled_handles: set[str | None],
+        schedules_by_ident: dict[str, MlirNodeSchedule],
     ):
         xtc_transform = binding_extensions.module("mlir.xtc_transform")
         if xtc_transform is None:
@@ -491,85 +489,93 @@ class MlirProgramInsertTransformPass:
         assert self._named_sequence is not None
         assert len(schedule.fused_consumers) == 1
 
-        fuse_root = parent_name(schedule.fused_consumers[0])
-        fuse_axis = schedule.fused_consumers[0]
-        # derive handle of consumer
-        consumer_handles = find_consumer_handles(
-            self._mlir_program.mlir_module, schedule.node_ident
-        )
-        if not consumer_handles:
+        fuse_axis, chain = schedule.fused_consumers[0]
+        fuse_root = parent_name(fuse_axis)
+        view = MlirIRConsumerView(self._mlir_program.mlir_module)
+        if not view.has_op(schedule.node_ident):
             return
-        consumer_id = consumer_handles[0]
-        unscheduled_handles.add(consumer_id)
+        chain_consumers = consumer_chain(view, schedule.node_ident)
+        if not chain_consumers:
+            return
+        # when only fusing one consumer, still include the cast if present
+        if not chain:
+            is_cast = chain_consumers[0].name == f"{schedule.node_ident}cast_"
+            chain_consumers = chain_consumers[: 2 if is_cast else 1]
+        fuse_loop_dims: list[str] = []
         # fuse consumer into all loops until the fuse axis
-        fuse_loops = []
-        fuse_loop_dims = []
         for loop_dim in schedule.permutation[fuse_root]:
             # gpu_blocks turn into one combined forall annotated with the innermost dim
             if loop_dim in schedule.gpu_blocks and loop_dim != schedule.gpu_blocks[-1]:
                 continue
-            transform_result = sched_state.all_loops[loop_dim]
-            fuse_loops.append(transform_result)
             fuse_loop_dims.append(loop_dim)
             if loop_dim == fuse_axis:
                 break
-        consumer_handle = structured_match(
-            results_=transform.AnyOpType.get(),
-            target=self._named_sequence.bodyTarget,
-            op_attrs={consumer_id: UnitAttr.get()},
-        )
-        op = xtc_transform.FuseConsumerOp(consumer_handle, fuse_loops, in_place=True)
-        # re-annotate the loops that were touched by the fusion
-        for i, loop_dim in enumerate(fuse_loop_dims):
-            sched_state.all_loops[loop_dim] = op.new_loops[i]
-            transform.AnnotateOp(op.new_loops[i], loop_dim)
-            if loop_dim == fuse_axis:
-                break
+        # the loops the consumers are fused into, by name
+        fuse_loops = {dim: sched_state.all_loops[dim] for dim in fuse_loop_dims}
 
-    # TODO: Will get reworked when chaining several producer get added
-    def _fuse_cast_into_loops(
-        self,
-        schedule: MlirNodeSchedule,
-        cast_sched: MlirNodeSchedule,
-        sched_state: SchedulingState,
-    ) -> None:
-        xtc_transform = binding_extensions.module("mlir.xtc_transform")
-        if xtc_transform is None:
-            raise ImportError(
-                "mlir.xtc_transform module not installed, required for FuseConsumerOp"
+        def fuse(name: str) -> OpResult:
+            assert self._named_sequence is not None
+            unscheduled_handles.add(name)
+            handle = structured_match(
+                results_=transform.AnyOpType.get(),
+                target=self._named_sequence.bodyTarget,
+                op_attrs={name: UnitAttr.get()},
             )
-        assert self._named_sequence is not None
-        cast_handle = structured_match(
-            results_=transform.AnyOpType.get(),
-            target=self._named_sequence.bodyTarget,
-            op_attrs={f"{schedule.node_ident}cast_": UnitAttr.get()},
-        )
-        reduce_dims = set(schedule.dims) - set(cast_sched.dims)
-        fuse_root = next(iter(schedule.permutation))
-        fuse_loops = []
-        fuse_loop_dims = []
-        for loop_dim in schedule.permutation[fuse_root]:
-            if loop_dim in schedule.gpu_blocks and loop_dim != schedule.gpu_blocks[-1]:
-                continue
-            if schedule.is_base(loop_dim) or schedule.is_tile(loop_dim):
-                base_dim = schedule.dim_of_tile(loop_dim)
-            else:
-                base_dim = None
-            if base_dim is None or base_dim in reduce_dims:
-                break
-            if loop_dim not in sched_state.all_loops:
-                break
-            fuse_loops.append(sched_state.all_loops[loop_dim])
-            fuse_loop_dims.append(loop_dim)
-        if not fuse_loops:
-            raise ValueError(
-                f"node '{schedule.node_ident}': no loop above the reduction dims "
-                f"{sorted(reduce_dims)} to fuse the mixed cast stage into"
+            op = xtc_transform.FuseConsumerOp(
+                handle, list(fuse_loops.values()), in_place=True
             )
-        op = xtc_transform.FuseConsumerOp(cast_handle, fuse_loops)
-        for i, loop_dim in enumerate(fuse_loop_dims):
-            sched_state.all_loops[loop_dim] = op.new_loops[i]
-            transform.AnnotateOp(op.new_loops[i], loop_dim)
+            for loop_dim, new_loop in zip(list(fuse_loops), op.new_loops):
+                fuse_loops[loop_dim] = new_loop
+            return op.tiled_consumer
+
+        first, *rest = chain_consumers
+        tiled_first = fuse(first.name)
+        # the first consumer replicates the producer loops below the fusion
+        derived = None
+        if fuse_loop_dims:
+            first_sched = schedules_by_ident.get(first.name)
+            derived = consumer_schedule(
+                schedule,
+                first,
+                fuse_loop_dims[-1],
+                first_sched.node_name if first_sched else first.name,
+                first.name,
+            )
+        if derived is not None:
+            # vectorization is done once the whole chain is fused
+            unvectorized = MlirNodeSchedule(
+                **{
+                    **vars(derived),
+                    "permutation": {
+                        DEFAULT_ROOT: [
+                            loop
+                            for loop in derived.permutation[DEFAULT_ROOT]
+                            if loop not in derived.vectorization
+                        ]
+                    },
+                    "vectorization": [],
+                }
+            )
+            cons_state = self._generate_node_scheduling(
+                unvectorized, DEFAULT_ROOT, tiled_first, None
+            )
+            fuse_loops.update(cons_state.all_loops)
+        # the next consumers are fused in the first consumer loops
+        for consumer in rest:
+            fuse(consumer.name)
+        # vectorize all the consumers at once, they share the innermost loop
+        if derived is not None and derived.vectorization:
+            last_consumer = structured_match(
+                results_=transform.AnyOpType.get(),
+                target=list(fuse_loops.values())[-1],
+                op_attrs={chain_consumers[-1].name: UnitAttr.get()},
+            )
+            self._vectorize(SchedulingState({}, last_consumer, None), per_op=True)
+        # re-annotate the loops that were touched by the fusion
+        for loop_dim, loop in fuse_loops.items():
+            transform.AnnotateOp(loop, loop_dim)
+        for loop_dim in fuse_loop_dims:
+            sched_state.all_loops[loop_dim] = fuse_loops[loop_dim]
 
     def _fuse_producers_into_loop(
         self,
@@ -757,7 +763,10 @@ class MlirProgramInsertTransformPass:
         return sizes
 
     def _vectorize(
-        self, sched_state: SchedulingState, vector_sizes: list[int] | None = None
+        self,
+        sched_state: SchedulingState,
+        vector_sizes: list[int] | None = None,
+        per_op: bool = False,
     ):
         if self._vectors_size is not None:
             return
@@ -788,6 +797,18 @@ class MlirProgramInsertTransformPass:
             # Caller-provided sizes -> vectorize with masking for non-divisible
             # dims.
             VectorizeOp(sched_state.handle, vector_sizes=vector_sizes)
+        elif per_op:
+            # vectorize each op separately so that an op which can't be
+            # vectorized doesn't prevent the vectorization of the others
+            foreach = transform.ForeachOp([], [sched_state.handle])
+            with InsertionPoint(foreach.body):
+                transform.IncludeOp(
+                    results_=[],
+                    target=_VECTO_SEQ_NAME,
+                    failure_propagation_mode=2,
+                    operands_=[foreach.bodyTargets[0]],
+                )
+                transform.YieldOp([])
         else:
             transform.IncludeOp(
                 results_=[],
@@ -1109,44 +1130,78 @@ class MlirProgramInsertTransformPass:
                     )
 
 
-def find_consumer_handles(module: Module, root_handle: str) -> list[str | None]:
-    # returns the handles for each consumer op of the operation specified by root_handle
-    consumer_handles: list[str | None] = []
-    root_op = None
-    for func_op in module.body.operations:
-        for op in func_op.regions[0].blocks[0].operations:
-            if root_handle in op.attributes:
-                root_op = op
-                break
-        if root_op:
-            break
+class MlirIRConsumerView:
+    """ConsumerGraphView of the IR, ops are referred to by xtc handle."""
 
-    if not root_op or not root_op.results:
-        return consumer_handles
+    def __init__(self, module: Module) -> None:
+        # handles are unit attributes, __xtc_id_*_ or __id*__ for mlir-loop
+        self._ops: dict[str, OpView] = {
+            attr: op
+            for func_op in module.body.operations
+            for op in func_op.regions[0].blocks[0].operations
+            for attr in op.attributes
+            if attr.startswith("__")
+        }
 
-    cast_handle = f"{root_handle}cast_"
+    def has_op(self, handle: str) -> bool:
+        return handle in self._ops
 
-    _add_users_of(root_op.results[0], consumer_handles, cast_handle)
-    return consumer_handles
+    def access(self, name: str) -> OpAccess:
+        op = self._ops[name]
+        maps_attr: ir.ArrayAttr | None = linalg.get_indexing_maps(op)  # type: ignore
+        if maps_attr is None:
+            return OpAccess(all_parallel=False, operand_maps=(), output_map=())
+        maps = [ir.AffineMapAttr(attr).value for attr in maps_attr]
+
+        def to_idx(access_map: ir.AffineMap) -> tuple[int | None, ...]:
+            return tuple(
+                expr.position if isinstance(expr, ir.AffineDimExpr) else None
+                for expr in access_map.results
+            )
+
+        output_map = to_idx(maps[-1])
+        return OpAccess(
+            all_parallel=all(dim in output_map for dim in range(maps[-1].n_dims)),
+            operand_maps=tuple(to_idx(access_map) for access_map in maps),
+            output_map=output_map,
+        )
+
+    def uses(self, name: str) -> list[tuple[str | None, int]]:
+        op = self._ops[name]
+        if len(op.results) == 0:
+            return []
+        uses: list[tuple[str | None, int]] = []
+        for use in op.results[0].uses:
+            owner = use.owner
+            handle = _xtc_handle(owner)
+            if not owner.name.startswith("linalg.") or len(owner.results) != 1:
+                handle = None
+            uses.append((handle, use.operand_number))
+        return uses
+
+    def defined_before(self, consumer: str, operand_idx: int, root: str) -> bool:
+        value = self._ops[consumer].operands[operand_idx]
+        return _defined_before(value, self._ops[root])
 
 
-def _add_users_of(
-    value: OpResult, consumer_handles: list[str | None], root: str, depth: int = 0
-) -> None:
-    if depth > 1:
-        return
-    for use in value.uses:
-        consumer_op = use.owner
-        attrs = [
-            attr for attr in consumer_op.attributes if attr.startswith("__xtc_id_")
-        ]
-        if not attrs:
-            continue
-        if attrs == [root]:
-            if consumer_op.results:
-                _add_users_of(consumer_op.results[0], consumer_handles, root, depth + 1)
-        else:
-            consumer_handles.extend(attrs)
+def _xtc_handle(op: OpView) -> str | None:
+    handle = None
+    for attr in op.attributes:
+        if attr.startswith("__xtc_id_"):
+            handle = attr
+    return handle
+
+
+def _defined_before(value: ir.Value, op: OpView) -> bool:
+    owner = value.owner
+    if isinstance(owner, ir.Block):
+        return True
+    def_op = owner.operation
+    if len(def_op.operands) == 0:
+        return True
+    return def_op.block == op.operation.block and def_op.is_before_in_block(
+        op.operation
+    )
 
 
 def find_producer_handles(module: Module, root_handle: str) -> list[str | None]:
@@ -1165,11 +1220,10 @@ def find_producer_handles(module: Module, root_handle: str) -> list[str | None]:
         return producer_handles
     for operand in root_op.operands:
         producer_op = operand.owner
-        producer_handles.append(None)
-        if producer_op and hasattr(producer_op, "attributes"):
-            for attr in producer_op.attributes:
-                if attr.startswith("__xtc_id_"):
-                    producer_handles[-1] = attr
+        if isinstance(producer_op, ir.Block):
+            producer_handles.append(None)
+        else:
+            producer_handles.append(_xtc_handle(producer_op))
     return producer_handles
 
 
