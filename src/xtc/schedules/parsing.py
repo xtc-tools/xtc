@@ -255,7 +255,7 @@ class ScheduleParser:
                     buffer_specified = True
                 case "pack":
                     pack = self._parse_pack_param(param, context)
-                    pack_specified = True
+                    pack_specified = pack is not None
                 case "layout":
                     layout = self._parse_layout_param(param, context)
                 case "fuse_producer":
@@ -394,15 +394,21 @@ class ScheduleParser:
         except ScheduleParseError as e:
             raise ScheduleParseError(f"on {context}: {e}") from e
 
-    def _parse_pack_param(self, param: Any, context: str) -> PackDecl:
-        """Parse pack parameter (input_idx, mtype, pad[, alignment])."""
+    def _parse_pack_param(self, param: Any, context: str) -> PackDecl | None:
+        """Parse pack parameter (input_idx, mtype, pad[, alignment]).
 
-        if param is None:
+        On a matrix, None or True packs the matrix with the default
+        parameters, and False does not pack it.
+        """
+
+        if param is None or param is True:
             return PackDecl(matrix=context)
+        if param is False:
+            return None
 
         if not isinstance(param, (list, tuple)) or len(param) not in (3, 4):
             raise ScheduleParseError(
-                f'`{{"pack" = {param}}}` on {context}: pack parameter should be a tuple (input_idx, mtype, pad[, alignment]).'
+                f'`{{"pack" = {param}}}` on {context}: pack parameter should be True, False, None or a tuple (input_idx, mtype, pad[, alignment]).'
             )
 
         input_idx, mtype, pad = param[:3]
