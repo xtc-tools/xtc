@@ -62,3 +62,20 @@ def test_parse_error(text: str, message: str) -> None:
 def test_sample_error(text: str, sample: dict[str, object], message: str) -> None:
     with pytest.raises(ScheduleValidationError, match=message):
         parse_layout(text).apply_sample(sample)
+
+
+def test_check_shape() -> None:
+    parse_layout("(k,j)->(j,k,j#4,j#2)").apply_sample({}).check_shape((3, 8))
+
+
+@pytest.mark.parametrize(
+    "text, shape, message",
+    [
+        ("(j)->(j)", (1, 1), "the operand has 2 dimensions, not 1"),
+        ("(j)->(j,j#4)", (6,), "the cut 4 does not divide the size 6 of j"),
+    ],
+)
+def test_check_shape_error(text: str, shape: tuple[int, ...], message: str) -> None:
+    layout = parse_layout(text).apply_sample({})
+    with pytest.raises(ScheduleValidationError, match=message):
+        layout.check_shape(shape)

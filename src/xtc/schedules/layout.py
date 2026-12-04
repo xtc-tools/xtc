@@ -17,7 +17,7 @@ of a dimension thus go from big to small, starting with the plain name.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing_extensions import override
 
@@ -70,6 +70,36 @@ class Layout:
         # No spaces, such that it can be used in YAML specifications
         pieces = ",".join(str(piece) for piece in self.pieces)
         return f"({','.join(self.dims)})->({pieces})"
+
+    def check_shape(self, shape: Sequence[int]) -> None:
+        """Checks that the layout applies to an operand of the given shape.
+
+        Args:
+            shape: The shape of the operand, in storage order.
+
+        Raises:
+            ScheduleValidationError: If the operand rank is not the number of
+                dimensions of the layout, or if the biggest cut of a dimension
+                does not divide its size.
+        """
+        if len(shape) != len(self.dims):
+            raise ScheduleValidationError(
+                f"layout {self}: the operand has {len(shape)} dimensions, "
+                f"not {len(self.dims)}"
+            )
+        sizes = dict(zip(self.dims, shape))
+        checked: set[str] = set()
+        for piece in self.pieces:
+            cut = piece.cut
+            if cut is None or piece.dim in checked:
+                continue
+            checked.add(piece.dim)
+            if sizes[piece.dim] % cut != 0:
+                raise self._error(
+                    piece,
+                    f"the cut {cut} does not divide the size "
+                    f"{sizes[piece.dim]} of {piece.dim}",
+                )
 
     def apply_sample(self, sample: Mapping[str, object]) -> Layout:
         """Replaces the parameters with the corresponding values in sample.

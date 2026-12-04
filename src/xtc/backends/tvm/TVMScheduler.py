@@ -14,6 +14,7 @@ from copy import deepcopy
 
 from xtc.utils.math import pow2divisor
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
+from xtc.schedules.layout import Layout, parse_layout
 from xtc.schedules.pack_spec import PackSpec
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
@@ -213,6 +214,12 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                 for pack in packs:
                     inp_idx = pack.input_idx
                     print(f"{sch}.compute_at(I_R{inp_idx}, {axis})", file=outf)
+                    if pack.layout is not None:
+                        lam = tvm_layout_lambda(pack.layout)
+                        print(
+                            f'{sch}.transform_layout(I_R{inp_idx}, ("write", 0), {lam})',
+                            file=outf,
+                        )
                     dim, factor, offset = tvm_cache_read_factor_offset(
                         self._op, inp_idx, pack.pad
                     )
@@ -403,6 +410,34 @@ def tvm_cache_read_factor_offset(
     return -2, elts_per_line * num_sets, elts_per_line
 
 
+def tvm_layout_lambda(layout: Layout) -> str:
+    """Returns the index map of a layout as the source of a python lambda.
+
+    For instance (k,j)->(j,k,j#16) gives
+    lambda d0, d1: (d1 // 16, d0, d1 % 16,).
+    """
+    var = {dim: f"d{idx}" for idx, dim in enumerate(layout.dims)}
+    cuts: dict[str, list[int]] = {dim: [] for dim in layout.dims}
+    for piece in layout.pieces:
+        if piece.cut is not None:
+            cuts[piece.dim].append(piece.cut)
+    exprs: list[str] = []
+    count: dict[str, int] = {dim: 0 for dim in layout.dims}
+    for piece in layout.pieces:
+        # The n-th piece of a dimension is its index modulo the previous cut,
+        # divided by the next cut
+        n = count[piece.dim]
+        count[piece.dim] += 1
+        dim_cuts = cuts[piece.dim]
+        expr = var[piece.dim]
+        if n > 0:
+            expr = f"{expr} % {dim_cuts[n - 1]}"
+        if n < len(dim_cuts):
+            expr = f"({expr}) // {dim_cuts[n]}" if n > 0 else f"{expr} // {dim_cuts[n]}"
+        exprs.append(expr)
+    return f"lambda {', '.join(var.values())}: ({', '.join(exprs)},)"
+
+
 def tvm_update_loopnest_for_codegen(sched: LoopNest) -> LoopNest:
     def _update_loopnode(node: LoopNestNode) -> LoopNestNode:
         axis_dim = {axis: dim for dim, tiles in node.tiles.items() for axis in tiles}
@@ -581,7 +616,12 @@ class TVMScheduler(itf.schd.Scheduler):
         assert input_idx >= 0 and input_idx < len(self._op.np_inputs_spec())
         assert alignment is None or alignment > 0
         if layout is not None:
-            raise NotImplementedError("TVM: pack_at layout is not supported yet")
+            if alignment is not None:
+                raise NotImplementedError(
+                    "TVM: pack_at layout with alignment is not supported yet"
+                )
+            shape = self._op.np_inputs_spec()[input_idx]["shape"]
+            parse_layout(layout).apply_sample({}).check_shape(shape)
         self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root, layout)
 
     @override
