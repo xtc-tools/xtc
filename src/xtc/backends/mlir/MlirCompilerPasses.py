@@ -1238,6 +1238,7 @@ def apply_bufferization_passes(mlir_program: RawMlirProgram, mlir_install_dir: s
             "eliminate-empty-tensors",  # causes ops to write directly to out buffer
             f"one-shot-bufferize{{{' '.join(bufferize_options)}}}",
             "drop-equivalent-buffer-results",
-            "func.func(promote-buffers-to-stack)",
+            "func.func(buffer-loop-hoisting)",
+            "func.func(promote-buffers-to-stack{max-alloc-size-in-bytes=4194304})",
         ]
     )
