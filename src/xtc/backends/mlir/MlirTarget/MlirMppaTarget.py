@@ -13,7 +13,7 @@ from pathlib import Path
 from xtc.utils.ext_tools import (
     get_shlib_extension,
     runtime_libs,
-    system_libs,
+    get_system_libs,
     cc_bin,
 )
 
@@ -183,7 +183,7 @@ class MlirMppaTarget(MlirTarget):
 
     @property
     def shared_libs(self):
-        return system_libs + [
+        return get_system_libs() + [
             f"{self._config.mlir_install_dir}/lib/{lib}" for lib in runtime_libs
         ]
 

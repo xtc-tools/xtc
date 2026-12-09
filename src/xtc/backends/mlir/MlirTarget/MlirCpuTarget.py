@@ -18,7 +18,7 @@ from xtc.utils.ext_tools import (
     shared_lib_opts,
     exe_opts,
     runtime_libs,
-    system_libs,
+    get_system_libs,
     cc_bin,
 )
 
@@ -175,7 +175,7 @@ class MlirCpuTarget(MlirTarget):
 
     @property
     def shared_libs(self):
-        return system_libs + [
+        return get_system_libs() + [
             f"{self._config.mlir_install_dir}/lib/{lib}" for lib in runtime_libs
         ]
 
