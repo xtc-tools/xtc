@@ -19,7 +19,7 @@ from xtc.utils.ext_tools import (
     exe_opts,
     runtime_libs,
     cuda_runtime_lib,
-    system_libs,
+    get_system_libs,
     cc_bin,
 )
 from xtc.utils.tools import get_cuda_prefix
@@ -397,7 +397,7 @@ class MlirNVGPUTarget(MlirTarget):
     @property
     def shared_libs(self):
         return (
-            system_libs
+            get_system_libs()
             + [f"{self._config.mlir_install_dir}/lib/{lib}" for lib in runtime_libs]
             + [f"{self._config.mlir_install_dir}/lib/{cuda_runtime_lib}"]
         )
