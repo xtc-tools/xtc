@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
+from collections.abc import Callable
+from typing import Any
 from typing_extensions import override
 from dataclasses import dataclass, fields
 
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
+from xtc.schedules.layout import parse_layout
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 
 __all__ = [
@@ -25,6 +28,7 @@ class MlirNodeScheduler:
         node_name: str,
         node_ident: str,
         dims: list[str],
+        np_inputs_spec: Callable[[], list[dict[str, Any]]],
         loop_stamps: list[str] = [],
     ) -> None:
         self._plain_sch = PlainNodeScheduler(
@@ -32,6 +36,7 @@ class MlirNodeScheduler:
             node_ident,
             dims,
         )
+        self._np_inputs_spec = np_inputs_spec
 
     @property
     def node_name(self) -> str:
@@ -83,6 +88,9 @@ class MlirNodeScheduler:
         root: str = DEFAULT_ROOT,
         layout: str | None = None,
     ):
+        if layout is not None:
+            shape = self._np_inputs_spec()[input_idx]["shape"]
+            parse_layout(layout).apply_sample({}).check_shape(shape)
         self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root, layout)
 
     def define_memory_mesh(self, axes: dict[str, int]):

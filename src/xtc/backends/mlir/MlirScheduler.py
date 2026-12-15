@@ -76,6 +76,7 @@ class MlirScheduler(itf.schd.Scheduler):
                 node_name=backend.payload_name,
                 node_ident=backend.op_id_attribute,
                 dims=list(backend.dims),
+                np_inputs_spec=backend.np_inputs_spec,
                 loop_stamps=backend.loop_stamps,
             )
 
@@ -160,20 +161,21 @@ class MlirScheduler(itf.schd.Scheduler):
         root: str = DEFAULT_ROOT,
         layout: str | None = None,
     ) -> None:
-        if layout is not None:
-            raise NotImplementedError("MLIR: pack_at layout is not supported yet")
-        # The current implemntation exclusively rely on SDist, but upstream
-        # transform dialect may be used for some cases.
         assert mtype is None or mtype in ("global", "local", "shared")
-        if (pad or alignment is not None) and mtype != "shared":
-            return  # TODO: not implemented for now
-        # TODO: mtype local do nothing
-        if mtype == "shared" or mtype == "local":
-            pass
-        elif mtype is None or mtype == "global":
-            self._require_extension("sdist", weak=True)
+        if mtype in ("shared", "local"):
+            # Shared memory is packed for GPUs by promote_shared_memory.
+            # TODO: mtype local does nothing
+            if layout is not None:
+                raise NotImplementedError(
+                    f"MLIR: pack_at layout in {mtype} memory is not supported"
+                )
         else:
-            self._require_extension("sdist")
+            # Global memory is packed by the xtc transform dialect, on memrefs
+            # and tensors, with the identity layout by default
+            # SDist, when available, packs memrefs without a layout, padding or
+            # async copies
+            if layout is None and not pad and alignment is None:
+                self._require_extension("sdist", weak=True)
         self._current_scheduler.pack_at(
             axis, input_idx, mtype, pad, alignment, root=root, layout=layout
         )
