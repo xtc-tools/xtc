@@ -965,7 +965,7 @@ class MlirProgramInsertTransformPass:
                 raise NotImplementedError(
                     f"MLIR: pack_at {loop_name}: the loop is not created"
                 )
-            # TODO: padding is not implemented yet
+            layout_pads: list[int] | None = None
             if pack.layout is None:
                 # Same dimensions as the input
                 layout_dims = list(
@@ -982,12 +982,15 @@ class MlirProgramInsertTransformPass:
                 pieces = pack.layout.pieces
                 layout_dims = [pack.layout.dims.index(p.dim) for p in pieces]
                 layout_cuts = [p.cut or 0 for p in pieces]
+                if any(p.pad for p in pieces):
+                    layout_pads = [p.pad for p in pieces]
             op = xtc_transform.PromoteWithLayoutOp(
                 sched_state.handle,
                 sched_state.all_loops[loop_name],
                 pack.input_idx,
                 layout_dims,
                 layout_cuts,
+                layout_pads,
             )
             sched_state.handle = op.results[1]
 

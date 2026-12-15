@@ -18,6 +18,19 @@ def test_parse() -> None:
     assert parse_layout(str(layout)) == layout
 
 
+def test_parse_pad() -> None:
+    layout = parse_layout("(k,j)->(j, k + 1, j # 16 + P)")
+    assert layout.pieces == (
+        LayoutPiece("j"),
+        LayoutPiece("k", extra=1),
+        LayoutPiece("j", 16, "P"),
+    )
+    assert str(layout) == "(k,j)->(j,k+1,j#16+P)"
+    layout = layout.apply_sample({"P": 0})
+    assert [piece.pad for piece in layout.pieces] == [0, 1, 0]
+    assert str(layout) == "(k,j)->(j,k+1,j#16)"
+
+
 def test_apply_sample() -> None:
     layout = parse_layout("(j)->(j,j#jc,j#4,j#1)").apply_sample({"jc": 8})
     assert [piece.cut for piece in layout.pieces] == [None, 8, 4, 1]
@@ -41,6 +54,7 @@ def test_parameter_not_replaced() -> None:
         ("(k,j)->(j)", "k is missing on the right side"),
         ("(j)->(j#4,j)", "plain j must come first"),
         ("(j)->(j,j)", "plain j is used twice"),
+        ("(j)->(j+1)", "the outermost dimension cannot be padded"),
     ],
 )
 def test_parse_error(text: str, message: str) -> None:
@@ -55,6 +69,7 @@ def test_parse_error(text: str, message: str) -> None:
         ("(j)->(j,j#jR)", {"jR": "4"}, "jR is not an integer"),
         ("(j)->(j,j#jR)", {"jR": True}, "jR is not an integer"),
         ("(j)->(j,j#0)", {}, "less than 1"),
+        ("(k,j)->(k,j+P)", {"P": -1}, "the padding -1 is negative"),
         ("(j)->(j,j#4,j#4)", {}, "must be smaller than, and divide"),
         ("(j)->(j,j#4,j#3)", {}, "must be smaller than, and divide"),
     ],

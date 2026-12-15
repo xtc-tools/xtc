@@ -220,8 +220,18 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                             f'{sch}.transform_layout(I_R{inp_idx}, ("write", 0), {lam})',
                             file=outf,
                         )
+                        pieces = pack.layout.pieces
+                        if any(p.pad for p in pieces):
+                            in_dims = [pack.layout.dims.index(p.dim) for p in pieces]
+                            print(
+                                f"pad_packed_buffer({sch}, I_R{inp_idx}, {axis}, "
+                                f"dims={in_dims}, cuts={[p.cut or 0 for p in pieces]}, "
+                                f"pads={[p.pad for p in pieces]})",
+                                file=outf,
+                            )
+                    # The padding of a layout is part of it
                     dim, factor, offset = tvm_cache_read_factor_offset(
-                        self._op, inp_idx, pack.pad
+                        self._op, inp_idx, pack.pad and pack.layout is None
                     )
                     if factor != 0:
                         print(

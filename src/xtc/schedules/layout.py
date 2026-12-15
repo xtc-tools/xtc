@@ -12,6 +12,9 @@ A plain name is the index of the biggest group of that dimension, or the
 dimension itself if it is not cut. Each following `name#size` is the index
 inside the previous group, counted in the groups of the next cut. The pieces
 of a dimension thus go from big to small, starting with the plain name.
+
+Both can be followed by `+pad`, which adds unused entries at the end of that
+dimension of the buffer, such as in `(k,j)->(k,j+16)`.
 """
 
 from __future__ import annotations
@@ -25,7 +28,9 @@ from .exceptions import ScheduleParseError, ScheduleValidationError
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _NAME_RE = re.compile(_NAME)
-_PIECE_RE = re.compile(rf"({_NAME})(?:\s*#\s*({_NAME}|[0-9]+))?")
+_PIECE_RE = re.compile(
+    rf"({_NAME})(?:\s*#\s*({_NAME}|[0-9]+))?(?:\s*\+\s*({_NAME}|[0-9]+))?"
+)
 _LAYOUT_RE = re.compile(r"\s*\(([^()]*)\)\s*->\s*\(([^()]*)\)\s*")
 
 
@@ -37,10 +42,13 @@ class LayoutPiece:
         dim: The name of the operand dimension.
         size: The size of the cut or the name of the parameter defining it, or
             None for a plain name.
+        extra: The number of unused entries added at the end of the dimension
+            or the name of the parameter defining it.
     """
 
     dim: str
     size: int | str | None = None
+    extra: int | str = 0
 
     @property
     def cut(self) -> int | None:
@@ -48,9 +56,17 @@ class LayoutPiece:
         assert not isinstance(self.size, str), f"{self}: parameter not replaced"
         return self.size
 
+    @property
+    def pad(self) -> int:
+        """The number of unused entries, once the parameters have been replaced."""
+        assert not isinstance(self.extra, str), f"{self}: parameter not replaced"
+        return self.extra
+
     @override
     def __str__(self) -> str:
-        return self.dim if self.size is None else f"{self.dim}#{self.size}"
+        size = "" if self.size is None else f"#{self.size}"
+        extra = "" if self.extra == 0 else f"+{self.extra}"
+        return f"{self.dim}{size}{extra}"
 
 
 @dataclass(frozen=True)
@@ -112,13 +128,17 @@ class Layout:
 
         Raises:
             ScheduleValidationError: If a parameter has no integer value or if
-                the cuts are invalid.
+                the cuts or the paddings are invalid.
         """
         pieces: list[LayoutPiece] = []
         last: dict[str, int] = {}
         for piece in self.pieces:
-            size = self._resolve_size(piece, sample)
+            extra = self._resolve(piece, piece.extra, sample)
+            if extra < 0:
+                raise self._error(piece, f"the padding {extra} is negative")
+            size = piece.size
             if size is not None:
+                size = self._resolve(piece, size, sample)
                 prev = last.get(piece.dim)
                 if size < 1:
                     raise self._error(piece, f"the cut {size} is less than 1")
@@ -129,19 +149,19 @@ class Layout:
                         f"the previous cut {prev}",
                     )
                 last[piece.dim] = size
-            pieces.append(LayoutPiece(piece.dim, size))
+            pieces.append(LayoutPiece(piece.dim, size, extra))
         return Layout(self.dims, tuple(pieces))
 
-    def _resolve_size(
-        self, piece: LayoutPiece, sample: Mapping[str, object]
-    ) -> int | None:
-        if not isinstance(piece.size, str):
-            return piece.size
-        if piece.size not in sample:
-            raise self._error(piece, f"{piece.size} has no value")
-        value = sample[piece.size]
+    def _resolve(
+        self, piece: LayoutPiece, number: int | str, sample: Mapping[str, object]
+    ) -> int:
+        if not isinstance(number, str):
+            return number
+        if number not in sample:
+            raise self._error(piece, f"{number} has no value")
+        value = sample[number]
         if not isinstance(value, int) or isinstance(value, bool):
-            raise self._error(piece, f"{piece.size} is not an integer: {value!r}")
+            raise self._error(piece, f"{number} is not an integer: {value!r}")
         return value
 
     def _error(self, piece: LayoutPiece, message: str) -> ScheduleValidationError:
@@ -181,6 +201,10 @@ def parse_layout(text: str) -> Layout:
     for dim in dims:
         if dim not in seen:
             raise _parse_error(text, f"{dim} is missing on the right side")
+    if pieces[0].extra != 0:
+        raise _parse_error(
+            text, f"{pieces[0]}: the outermost dimension cannot be padded"
+        )
     return Layout(dims, pieces)
 
 
@@ -202,13 +226,23 @@ def _parse_pieces(text: str, side: str) -> tuple[LayoutPiece, ...]:
         match = _PIECE_RE.fullmatch(item.strip())
         if match is None:
             raise _parse_error(
-                text, f"expected name or name#size, got {item.strip()!r}"
+                text,
+                f"expected name or name#size, with an optional +pad, "
+                f"got {item.strip()!r}",
             )
-        dim, size = match.groups()
-        if size is not None and size.isdigit():
-            size = int(size)
-        pieces.append(LayoutPiece(dim, size))
+        dim, size, extra = match.groups()
+        pieces.append(
+            LayoutPiece(
+                dim,
+                None if size is None else _parse_number(size),
+                0 if extra is None else _parse_number(extra),
+            )
+        )
     return tuple(pieces)
+
+
+def _parse_number(text: str) -> int | str:
+    return int(text) if text.isdigit() else text
 
 
 def _parse_error(text: str, message: str) -> ScheduleParseError:

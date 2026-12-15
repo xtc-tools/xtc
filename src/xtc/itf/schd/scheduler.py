@@ -240,7 +240,8 @@ class Scheduler(ABC):
         elements per chunk, lowered to cp.async (the chunk must copy 4, 8
         or 16 bytes). Without an alignment there is no async copy.
         The layout maps the dimensions of the input to the dimensions of the
-        packed buffer, defaults to the dimensions of the input.
+        packed buffer, defaults to the dimensions of the input. It also
+        defines the padding, so pad is ignored when there is a layout.
 
         Args:
             axis: localisation of the write buffer
