@@ -54,6 +54,73 @@ def distribute_async_copy(
     return sch
 
 
+def pad_packed_buffer(
+    sch: tvm.s_tir.Schedule,
+    cache_read_block: Any,
+    axis: Any,
+    dims: list[int],
+    cuts: list[int],
+    pads: list[int],
+) -> None:
+    """Add unused entries at the end of the dimensions of a packed buffer.
+
+    The buffer dimensions are listed outermost first: ``dims`` gives the input
+    dimension each one comes from, ``cuts`` its cut or 0, and ``pads`` the
+    number of entries to add. Without padding, TVM infers the buffer size.
+    Padding has to be set through the strides, with storage_align, so the
+    size of the packed region must be computed here to get them.
+    """
+    extents = _packed_extents(sch, cache_read_block, axis)
+    sizes: list[int] = []
+    for idx, (dim, cut) in enumerate(zip(dims, cuts)):
+        inner = [c for d, c in zip(dims[idx + 1 :], cuts[idx + 1 :]) if d == dim]
+        # The size of the group this dimension is in, and of its own groups
+        outer_size = cut or extents[dim]
+        inner_size = inner[0] if inner else 1
+        sizes.append(-(-outer_size // inner_size))
+    stride = 1
+    for idx in range(len(dims) - 1, 0, -1):
+        stride *= sizes[idx] + pads[idx]
+        sch.storage_align(cache_read_block, 0, axis=idx - 1, factor=stride, offset=0)
+
+
+def _packed_extents(
+    sch: tvm.s_tir.Schedule, cache_read_block: Any, axis: Any
+) -> list[int]:
+    """Returns the size of the input region copied at each iteration of axis."""
+    loops = [cast(Any, sch.get(loop)) for loop in sch.get_loops(cache_read_block)]
+    axis_var = cast(Any, sch.get(axis)).loop_var
+    axis_idx = next(i for i, p in enumerate(loops) if p.loop_var.same_as(axis_var))
+    copy_loops = loops[axis_idx + 1 :]
+    first = {loop.loop_var: loop.min for loop in copy_loops}
+    last = {loop.loop_var: loop.min + loop.extent - 1 for loop in copy_loops}
+    analyzer = tvm.arith.Analyzer()
+    extents: list[int] = []
+    # The copy has one index per input dimension, which does not depend on the
+    # copy loops when the size is 1
+    for value in _block_iter_values(sch, cache_read_block):
+        substitute = tvm.tirx.stmt_functor.substitute
+        extent = analyzer.simplify(
+            substitute(value, last) - substitute(value, first) + 1
+        )
+        extents.append(int(cast(Any, extent)))
+    return extents
+
+
+def _block_iter_values(sch: tvm.s_tir.Schedule, block: Any) -> list[Any]:
+    name = cast(Any, sch.get(block)).name_hint
+    realizes: list[Any] = []
+
+    def collect(node: Any) -> None:
+        if isinstance(node, tvm.tirx.SBlockRealize) and node.block.name_hint == name:
+            realizes.append(node)
+
+    func = cast(Any, sch.mod)[sch.func_working_on]
+    tvm.tirx.stmt_functor.post_order_visit(func.body, collect)
+    assert len(realizes) == 1
+    return list(realizes[0].iter_values)
+
+
 def loop_partition_rebased(
     sch: tvm.s_tir.Schedule,
     loop: Any,

@@ -17,8 +17,9 @@ print(graph)
 impl = Backend(graph)
 
 sch = impl.get_scheduler()
+# One unused row of 16 elements is added at the end of each panel
 sch.interchange(["k", "i", "j"])
-sch.pack_at("k", 1, layout="(k,j)->(j,k,j#16)")
+sch.pack_at("k", 1, layout="(k,j)->(j,k+1,j#16)")
 sched = sch.schedule()
 
 comp = impl.get_compiler(
@@ -65,6 +66,7 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  sch.reorder(k, i, j)
 # CHECK-NEXT:  sch.compute_at(I_R1, k)
 # CHECK-NEXT:  sch.transform_layout(I_R1, ("write", 0), lambda d0, d1: (d1 // 16, d0, d1 % 16,))
+# CHECK-NEXT:  pad_packed_buffer(sch, I_R1, k, dims=[1, 0, 1], cuts=[0, 0, 16], pads=[0, 1, 0])
 # CHECK-NEXT:  sch = decompose_reduction_initializers(sch)
 # CHECK-NEXT:  
 # CHECK-NEXT:  # from tvm.script import ir as I
@@ -90,6 +92,7 @@ print(f"CODE: {res}")
 # CHECK-NEXT:                      v0, v1 = T.axis.remap("SS", [k, ax0])
 # CHECK-NEXT:                      T.reads(_1[v0, v1])
 # CHECK-NEXT:                      T.writes(_1_global[v1 // 16, v0, v1 % 16])
+# CHECK-NEXT:                      T.sblock_attr({"buffer_dim_align": [[0, 1, 16, 0], [0, 0, 32, 0]]})
 # CHECK-NEXT:                      _1_global[v1 // 16, v0, v1 % 16] = _1[v0, v1]
 # CHECK-NEXT:              for i, j in T.grid(2, 32):
 # CHECK-NEXT:                  with T.sblock("C_update"):
