@@ -37,6 +37,7 @@ from mlir.ir import (
     OpResult,
     Attribute,
     ArrayAttr,
+    ShapedType,
 )
 from mlir.passmanager import PassManager
 from mlir.ir import Module
@@ -51,6 +52,7 @@ except ImportError:
     pass
 
 from xtc.schedules.loop_names import make_loop_name, parent_name, basename
+from xtc.schedules.pack_spec import PackSpec
 from xtc.utils.ext_tools import transform_opts
 
 from .MlirProgram import RawMlirProgram
@@ -372,6 +374,7 @@ class MlirProgramInsertTransformPass:
         gpu_material = True
         gpu_mat_thread = True
         gpu_warp_thread = True
+        vectorize = False
         # Materialize the loops
         for loop_name in permutation:
             # Manage the splits
@@ -404,7 +407,8 @@ class MlirProgramInsertTransformPass:
 
             # Manage the strip-mining
             if loop_name in schedule.vectorization:
-                self._vectorize(sched_state, self._vector_sizes_for(schedule))
+                # The loops below are vectorized with it, once the packs are made
+                vectorize = True
                 break
             elif loop_name in tiles_sizes_by_loops:
                 if loop_name in schedule.gpu_blocks:
@@ -466,6 +470,11 @@ class MlirProgramInsertTransformPass:
                 self._fuse_producers_into_loop(
                     loop_name, producer_fuse_axes, schedule, sched_state
                 )
+        # The packs rewire the innermost tiled operation, so they are made once
+        # all the loops are tiled, and before it is vectorized
+        self._pack_global(root, schedule, sched_state)
+        if vectorize:
+            self._vectorize(sched_state, self._vector_sizes_for(schedule))
 
         # For now on, the focus is on the outermost loop
         if sched_state.all_loops:
@@ -911,12 +920,76 @@ class MlirProgramInsertTransformPass:
         with InsertionPoint(transform.ApplyPatternsOp(sched_state.handle).patterns):
             memref.ApplyFoldMemrefAliasOpsPatternsOp()
         for pack in schedule.packed_buffers[loop_name]:
-            if "sdist" in self._mlir_program.mlir_extensions and pack.mtype is None:
+            if self._pack_uses_sdist(pack):
                 assert sdist_transform is not None
                 sdist_transform.SDistLocalBufferAtOp(
                     target=sched_state.handle,
                     input_idx=pack.input_idx,
                 )
+
+    def _pack_uses_sdist(self, pack: PackSpec) -> bool:
+        # SDist only packs memrefs, without a layout, padding or async copies
+        return (
+            "sdist" in self._mlir_program.mlir_extensions
+            and not self._using_tensors
+            and pack.mtype is None
+            and pack.layout is None
+            and not pack.pad
+            and pack.alignment is None
+        )
+
+    def _pack_global(
+        self,
+        root: str,
+        schedule: MlirNodeSchedule,
+        sched_state: SchedulingState,
+    ):
+        # copies the inputs packed in global memory at the loops of root.
+        global_packs = [
+            (loop_name, pack)
+            for loop_name, packs in schedule.packed_buffers.items()
+            if parent_name(loop_name) == root
+            for pack in packs
+            if pack.mtype in (None, "global") and not self._pack_uses_sdist(pack)
+        ]
+        if not global_packs:
+            return
+        xtc_transform = binding_extensions.module("mlir.xtc_transform")
+        if xtc_transform is None or not hasattr(xtc_transform, "PromoteWithLayoutOp"):
+            raise ImportError(
+                "pack_at requires PromoteWithLayoutOp from mlir.xtc_transform, "
+                "which is not installed"
+            )
+        for loop_name, pack in global_packs:
+            if loop_name not in sched_state.all_loops:
+                raise NotImplementedError(
+                    f"MLIR: pack_at {loop_name}: the loop is not created"
+                )
+            # TODO: padding is not implemented yet
+            if pack.layout is None:
+                # Same dimensions as the input
+                layout_dims = list(
+                    range(
+                        find_operand_rank(
+                            self._mlir_program.mlir_module,
+                            schedule.node_ident,
+                            pack.input_idx,
+                        )
+                    )
+                )
+                layout_cuts = [0] * len(layout_dims)
+            else:
+                pieces = pack.layout.pieces
+                layout_dims = [pack.layout.dims.index(p.dim) for p in pieces]
+                layout_cuts = [p.cut or 0 for p in pieces]
+            op = xtc_transform.PromoteWithLayoutOp(
+                sched_state.handle,
+                sched_state.all_loops[loop_name],
+                pack.input_idx,
+                layout_dims,
+                layout_cuts,
+            )
+            sched_state.handle = op.results[1]
 
     def _collect_fused_producers(self, unscheduled_handles: set[str | None]):
         # maps each fused containing op to the producer handles that must be
@@ -1147,6 +1220,15 @@ def _add_users_of(
                 _add_users_of(consumer_op.results[0], consumer_handles, root, depth + 1)
         else:
             consumer_handles.extend(attrs)
+
+
+def find_operand_rank(module: Module, node_ident: str, operand_idx: int) -> int:
+    # returns the rank of an operand of the operation specified by node_ident
+    for func_op in module.body.operations:
+        for op in func_op.regions[0].blocks[0].operations:
+            if node_ident in op.attributes:
+                return ShapedType(op.operands[operand_idx].type).rank
+    raise ValueError(f"operation {node_ident} not found")
 
 
 def find_producer_handles(module: Module, root_handle: str) -> list[str | None]:
