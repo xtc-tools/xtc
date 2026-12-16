@@ -133,6 +133,7 @@ runtime_libs = [
 cuda_runtime_lib = "libmlir_cuda_runtime.so"
 
 
+@cache
 def get_system_libs() -> list[str]:
     """Resolve runtime libraries only when linking, not when importing XTC."""
     return [get_library_path("omp")]
