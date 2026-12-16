@@ -1,9 +1,30 @@
+import ctypes.util
+import importlib.util
 from pathlib import Path
 from subprocess import CompletedProcess
 
 import pytest
 
 from xtc.utils import ext_tools
+
+
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_import_does_not_require_openmp(
+    monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    monkeypatch.setattr(ext_tools.platform, "system", lambda: system)
+    monkeypatch.setattr(ext_tools.os.path, "exists", lambda _path: False)
+    monkeypatch.setattr(ctypes.util, "find_library", lambda _name: None)
+
+    # Execute a fresh module without changing the one used by other tests.
+    spec = importlib.util.spec_from_file_location("ext_tools", ext_tools.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    # Import succeeds, but linking still requires the OpenMP runtime.
+    with pytest.raises(AssertionError, match="can't find library: omp"):
+        module.get_system_libs()
 
 
 @pytest.mark.parametrize("search_variable", ["LD_LIBRARY_PATH", "LIBRARY_PATH"])
