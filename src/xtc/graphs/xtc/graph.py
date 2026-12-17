@@ -156,6 +156,18 @@ class XTCGraph(Graph):
             graph_str += "  nodes: {}\n"
         return graph_str
 
+    def _get_topological_ids(self) -> dict[str, int]:
+        nodes = XTCGraphUtils.get_nodes_topological(self._nodes)
+        idx = 0
+        uid_map = {}
+        for node_uid in self.inputs:
+            uid_map[node_uid] = idx
+            idx += 1
+        for node in nodes:
+            uid_map[node.uid] = idx
+            idx += 1
+        return uid_map
+
     def to_dict(self) -> dict[str, Any]:
         graph_dict: dict[str, Any] = {}
         if self._name:
@@ -164,7 +176,7 @@ class XTCGraph(Graph):
         graph_dict["outputs"] = [{"uid": o.to_dict()["uid"]} for o in self._outputs]
         graph_dict["nodes"] = [n.to_dict() for n in self._nodes]
         graph_dict["ops_version"] = XTCOperator.version_string()
-        lowest_uid = int(graph_dict["inputs"][0]["uid"][1:])
+        uid_map = self._get_topological_ids()
 
         def compact_uids(obj: Any) -> Any:
             if isinstance(obj, dict):
@@ -172,7 +184,7 @@ class XTCGraph(Graph):
             elif isinstance(obj, list):
                 obj = [compact_uids(v) for v in obj]
             elif isinstance(obj, str) and obj[0] == "%":
-                obj = f"%{int(obj[1:]) - lowest_uid}"
+                obj = f"%{uid_map[obj]}"
             return obj
 
         return compact_uids(graph_dict)
