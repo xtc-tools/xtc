@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from .exceptions import ScheduleValidationError
+from .pack_spec import PackSpec, format_pack
 
 
 @dataclass(frozen=True)
@@ -100,11 +101,8 @@ class LoopNestNode(Node["LoopNestNode"]):
         unroll: Maps loop names to their unroll factors.
         buffer_at: Buffer configuration per axis. Maps axis names to optional
             memory types (mtype). None means default memory type.
-        pack_at: Pack configuration per axis. Maps axis names to tuples of
-            (input_idx, mtype, pad, alignment). input_idx is the input buffer
-            index, mtype is the memory type (None for default), pad enables
-            padding, alignment is the number of elements per async copy
-            chunk (None for no async copy).
+        pack_at: Pack configuration per axis. Maps axis names to the
+            packed buffers created at this axis.
         fuse_producer_at: Producer fusion configuration per axis. Maps axis
             names to producer indices.
         fuse_consumer_at: List of axes where the output consumer is fused.
@@ -122,9 +120,7 @@ class LoopNestNode(Node["LoopNestNode"]):
     parallelize: list[str] = field(default_factory=list)
     unroll: dict[str, int] = field(default_factory=dict)
     buffer_at: dict[str, str | None] = field(default_factory=dict)
-    pack_at: dict[str, list[tuple[int, str | None, bool, int | None]]] = field(
-        default_factory=dict
-    )
+    pack_at: dict[str, list[PackSpec]] = field(default_factory=dict)
     fuse_producer_at: dict[str, int] = field(default_factory=dict)
     fuse_consumer_at: list[str] = field(default_factory=list)
     external_at: dict[str, str] = field(default_factory=dict)
@@ -247,17 +243,7 @@ class LoopNestNode(Node["LoopNestNode"]):
             else:
                 annotations.append("buffer")
         if loop_name in self.pack_at:
-            parts = []
-            for input_idx, mtype, pad, alignment in self.pack_at[loop_name]:
-                part = "(" + str(input_idx)
-                if mtype is not None:
-                    part += ", " + str(mtype)
-                if pad:
-                    part += ", pad"
-                if alignment is not None:
-                    part += f", align={alignment}"
-                part += ")"
-                parts.append(part)
+            parts = [format_pack(pack) for pack in self.pack_at[loop_name]]
             annotations.append(f"pack([{', '.join(parts)}])")
         if loop_name in self.fuse_producer_at:
             prod_idx = self.fuse_producer_at[loop_name]

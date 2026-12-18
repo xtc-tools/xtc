@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 from typing import Any
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import strictyaml
 from typing_extensions import override
 
 from .exceptions import ScheduleParseError
+from .layout import Layout, parse_layout
 
 literal = int | str
 _GPU_DIM = {"x": 0, "y": 1, "z": 2}
@@ -21,6 +22,28 @@ def toliteral(s: str) -> literal:
     if s.lstrip("-").isdigit():
         return int(s)
     return s
+
+
+@dataclass(frozen=True, kw_only=True)
+class PackDecl:
+    """AST Type: a pack declaration.
+
+    Attributes:
+        matrix: The input buffer index, or the matrix name.
+        mtype: The memory type. None means default memory type.
+        pad: Whether padding is enabled, or the name of the parameter
+            enabling it.
+        alignment: The number of elements per async copy chunk, or None for
+            no async copy.
+        layout: The layout of the packed buffer, or None to keep the
+            dimensions in storage order.
+    """
+
+    matrix: literal
+    mtype: str | None = None
+    pad: bool | str = False
+    alignment: int | None = None
+    layout: Layout | None = None
 
 
 @dataclass(frozen=True)
@@ -36,9 +59,7 @@ class Annotations:
         buffer: The memory type for the buffer. None means default memory type.
             Only meaningful when buffer_specified is True.
         buffer_specified: True if buffer was explicitly requested.
-        pack: Pack configuration as (input_idx, mtype, pad, alignment). mtype is
-            None for default, alignment is the number of elements per async
-            copy chunk (None for no async copy).
+        pack: Pack configuration. None means no packing.
             Only meaningful when pack_specified is True.
         pack_specified: True if pack was explicitly requested.
         fuse_producer: the input_idx for the operand to fuse, None if not requested.
@@ -51,7 +72,7 @@ class Annotations:
     parallelize: bool | str = False
     buffer: str | None = None
     buffer_specified: bool = False
-    pack: tuple[literal, str | None, bool | str, int | None] | None = None
+    pack: PackDecl | None = None
     pack_specified: bool = False
     fuse_producer: int | None = None
     fuse_consumer: bool | None = False
@@ -182,8 +203,9 @@ class ScheduleParser:
         parallelize: bool | str = False
         buffer: str | None = None
         buffer_specified = False
-        pack: tuple[literal, str | None, bool | str, int | None] | None = None
+        pack: PackDecl | None = None
         pack_specified = False
+        layout: Layout | None = None
         fuse_producer: int | None = None
         fuse_consumer: bool = False
         partial = False
@@ -233,7 +255,9 @@ class ScheduleParser:
                     buffer_specified = True
                 case "pack":
                     pack = self._parse_pack_param(param, context)
-                    pack_specified = True
+                    pack_specified = pack is not None
+                case "layout":
+                    layout = self._parse_layout_param(param, context)
                 case "fuse_producer":
                     if param is None:
                         fuse_producer = None
@@ -328,6 +352,13 @@ class ScheduleParser:
         if partial and full:
             raise ScheduleParseError(f"{context} has both annotations full and partial")
 
+        if layout is not None:
+            if pack is None:
+                raise ScheduleParseError(
+                    f'`{{"layout" = {layout}}}` on {context}: layout requires pack.'
+                )
+            pack = replace(pack, layout=layout)
+
         assert isinstance(gpu_lane, int) or gpu_lane is None
         assert isinstance(gpu_warp, int) or gpu_warp is None
         assert isinstance(gpu_block, int) or gpu_block is None
@@ -352,17 +383,32 @@ class ScheduleParser:
             gpu_warp=gpu_warp,
         )
 
-    def _parse_pack_param(
-        self, param: Any, context: str
-    ) -> tuple[literal, str | None, bool | str, int | None] | None:
-        """Parse pack parameter into (input_idx, mtype, pad, alignment) tuple."""
+    def _parse_layout_param(self, param: Any, context: str) -> Layout:
+        """Parse layout parameter, such as "(k,j)->(j,k,j#16)"."""
+        if not isinstance(param, str):
+            raise ScheduleParseError(
+                f'`{{"layout" = {param}}}` on {context}: layout should be a string.'
+            )
+        try:
+            return parse_layout(param)
+        except ScheduleParseError as e:
+            raise ScheduleParseError(f"on {context}: {e}") from e
 
-        if param is None:
-            return (context, None, False, None)
+    def _parse_pack_param(self, param: Any, context: str) -> PackDecl | None:
+        """Parse pack parameter (input_idx, mtype, pad[, alignment]).
+
+        On a matrix, None or True packs the matrix with the default
+        parameters, and False does not pack it.
+        """
+
+        if param is None or param is True:
+            return PackDecl(matrix=context)
+        if param is False:
+            return None
 
         if not isinstance(param, (list, tuple)) or len(param) not in (3, 4):
             raise ScheduleParseError(
-                f'`{{"pack" = {param}}}` on {context}: pack parameter should be a tuple (input_idx, mtype, pad[, alignment]).'
+                f'`{{"pack" = {param}}}` on {context}: pack parameter should be True, False, None or a tuple (input_idx, mtype, pad[, alignment]).'
             )
 
         input_idx, mtype, pad = param[:3]
@@ -392,7 +438,7 @@ class ScheduleParser:
         if mtype == "default":
             mtype = None
 
-        return (input_idx, mtype, pad, alignment)
+        return PackDecl(matrix=input_idx, mtype=mtype, pad=pad, alignment=alignment)
 
     def _parse_split_syntax(
         self, declaration: str

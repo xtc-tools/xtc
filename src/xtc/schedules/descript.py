@@ -3,7 +3,7 @@
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
 from typing import Any, cast
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from copy import deepcopy
 
 from xtc.itf.schd.scheduler import Scheduler
@@ -16,6 +16,7 @@ from xtc.schedules.parameter_loop_nest import (
 )
 
 from .exceptions import ScheduleInterpretError
+from .pack_spec import ParameterPackSpec
 from .parsing import (
     ScheduleParser,
     ScheduleSpec,
@@ -126,7 +127,8 @@ class ScheduleInterpreter:
                 _loop_name = self._interpret_axis(item, interchange)
                 if _loop_name:
                     loop_name = _loop_name
-                self._apply_annotations(item.annotations, loop_name, sizes, node)
+                annotations = self._matrix_annotations(item)
+                self._apply_annotations(annotations, loop_name, sizes, node)
 
         # Reaplace the placeholder of the last split with its size
         if len(last_split) > 0:
@@ -332,6 +334,25 @@ class ScheduleInterpreter:
         interchange.append(axis_name)
         return axis_name
 
+    def _matrix_annotations(self, item: AxisDecl) -> Annotations:
+        """Makes a pack tuple on a matrix name the matrix, like pack=True.
+
+        The tuple's input index must be the matrix's index. Naming the matrix
+        lets the output pack become a buffer_at.
+        """
+        annotations = item.annotations
+        pack = annotations.pack
+        if item.axis not in self.abstract_matrix or pack is None:
+            return annotations
+        if not isinstance(pack.matrix, str):
+            matrix_idx = self.abstract_matrix.index(item.axis)
+            if pack.matrix != matrix_idx:
+                raise ScheduleInterpretError(
+                    f"{item.axis}: the pack input index should be {matrix_idx}, "
+                    f"the index of {item.axis}, not {pack.matrix}."
+                )
+        return replace(annotations, pack=replace(pack, matrix=item.axis))
+
     def _check_axis_existence(self, axis: str) -> None:
         """Check that an axis is defined."""
         if axis not in self.abstract_dims:
@@ -385,18 +406,33 @@ class ScheduleInterpreter:
             node.buffer_at[loop_name] = annotations.buffer
 
         if annotations.pack_specified and annotations.pack is not None:
-            input_matrix, mtype, pad, alignment = annotations.pack
-            if isinstance(input_matrix, str):
-                idx = self.abstract_matrix.index(input_matrix)
-                if idx == len(self.abstract_matrix) - 1:
-                    node.buffer_at[loop_name] = mtype
-                else:
-                    node.pack_at.setdefault(loop_name, []).append(
-                        (idx, mtype, pad, alignment)
+            pack = annotations.pack
+            is_output = False
+            if isinstance(pack.matrix, str):
+                if pack.matrix not in self.abstract_matrix:
+                    raise ScheduleInterpretError(
+                        f"{pack.matrix}: a pack on a loop should be a tuple "
+                        "(input_idx, mtype, pad[, alignment])."
                     )
+                input_idx = self.abstract_matrix.index(pack.matrix)
+                is_output = input_idx == len(self.abstract_matrix) - 1
+            else:
+                input_idx = pack.matrix
+            if is_output:
+                if pack.layout is not None:
+                    raise ScheduleInterpretError(
+                        f"{pack.matrix}: the output buffer cannot have a layout."
+                    )
+                node.buffer_at[loop_name] = pack.mtype
             else:
                 node.pack_at.setdefault(loop_name, []).append(
-                    (input_matrix, mtype, pad, alignment)
+                    ParameterPackSpec(
+                        input_idx=input_idx,
+                        mtype=pack.mtype,
+                        pad=pack.pad,
+                        alignment=pack.alignment,
+                        layout=pack.layout,
+                    )
                 )
 
         if annotations.fuse_producer is not None:
@@ -556,14 +592,15 @@ class Descript:
             scheduler.buffer_at(axis, mtype=mtype, root=root)
 
         for axis, packs in node.pack_at.items():
-            for input_idx, mtype, pad, alignment in packs:
+            for pack in packs:
                 scheduler.pack_at(
                     axis,
-                    input_idx,
-                    mtype=mtype,
-                    pad=pad,
-                    alignment=alignment,
+                    pack.input_idx,
+                    mtype=pack.mtype,
+                    pad=pack.pad,
+                    alignment=pack.alignment,
                     root=root,
+                    layout=str(pack.layout) if pack.layout is not None else None,
                 )
 
         for axis, input_idx in node.fuse_producer_at.items():

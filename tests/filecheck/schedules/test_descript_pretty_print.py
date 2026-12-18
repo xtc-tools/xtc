@@ -5,6 +5,7 @@
 # RUN: python %s --split 2>&1 | filecheck %s --check-prefix=CHECK-SPLIT
 # RUN: python %s --buffer 2>&1 | filecheck %s --check-prefix=CHECK-BUFFER
 # RUN: python %s --pack 2>&1 | filecheck %s --check-prefix=CHECK-PACK
+# RUN: python %s --pack-matrix 2>&1 | filecheck %s --check-prefix=CHECK-PACK-MATRIX
 # RUN: python %s --fuse-producer 2>&1 | filecheck %s --check-prefix=CHECK-FUSE-PRODUCER
 # RUN: python %s --fuse-consumer 2>&1 | filecheck %s --check-prefix=CHECK-FUSE-CONSUMER
 # RUN: python %s --gpu 2>&1 | filecheck %s --check-prefix=CHECK-GPU
@@ -73,13 +74,27 @@ elif "--pack" in sys.argv:
     spec = {
         "i": {"parallelize": True},
         "k": {"pack": (0, "default", False)},
-        "j": {"pack": (1, "shared", True)},
+        "j": {"pack": (1, "shared", True), "layout": "(k,j)->(j,k,j#jR)"},
         "j#16": {"vectorize": True},
     }
     ast = parser.parse(spec)
     loop_nest = interpreter.interpret(ast, root="C")
     print(loop_nest.root_node.pretty_print())
     
+elif "--pack-matrix" in sys.argv:
+    spec = {
+        "i": {},
+        "A": {"pack": False},
+        "k": {},
+        "B": {"pack": True},
+        "C": {"pack": (2, "shared", False)},
+        "j": {},
+    }
+    ast = parser.parse(spec)
+    matrix_interpreter = ScheduleInterpreter(abstract_dims, abstract_matrix=["A", "B", "C"])
+    loop_nest = matrix_interpreter.interpret(ast, root="C")
+    print(loop_nest.root_node.pretty_print())
+
 elif "--fuse-producer" in sys.argv:
     spec = {"i": {"fuse_producer": 0}, "k": {}, "j": {}}
     ast = parser.parse(spec)
@@ -157,9 +172,14 @@ elif "--gpu-warp-lane" in sys.argv:
 
 # CHECK-PACK:      loop i  // parallelized
 # CHECK-PACK-NEXT:   loop k  // pack([(0)])
-# CHECK-PACK-NEXT:     loop j  // pack([(1, shared, pad)])
+# CHECK-PACK-NEXT:     loop j  // pack([(1, shared, pad, layout=(k,j)->(j,k,j#jR))])
 # CHECK-PACK-NEXT:       tile(j, 16)  // vectorized
 # CHECK-PACK-NEXT:         ...
+
+# CHECK-PACK-MATRIX:      loop i
+# CHECK-PACK-MATRIX-NEXT:   loop k  // buffer(shared), pack([(1)])
+# CHECK-PACK-MATRIX-NEXT:     loop j
+# CHECK-PACK-MATRIX-NEXT:       ...
 
 # CHECK-FUSE-PRODUCER:      loop i  // fuse_producer(0)
 # CHECK-FUSE-PRODUCER-NEXT:   loop k

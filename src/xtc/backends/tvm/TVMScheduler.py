@@ -14,6 +14,8 @@ from copy import deepcopy
 
 from xtc.utils.math import pow2divisor
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
+from xtc.schedules.layout import Layout, parse_layout
+from xtc.schedules.pack_spec import PackSpec
 from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
 from xtc.schedules.loop_nest_builder import LoopNestBuilder
@@ -127,9 +129,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             print(f"O_F0 = {sch}.get_consumers({block})[0]", file=outf)
         if node.pack_at and not cast_mode:
             scope_of = {
-                inp_idx: (mtype if mtype is not None else "global")
-                for inp in node.pack_at.values()
-                for inp_idx, mtype, _, _ in inp
+                pack.input_idx: (pack.mtype if pack.mtype is not None else "global")
+                for packs in node.pack_at.values()
+                for pack in packs
             }
             for inp_idx, scope in scope_of.items():
                 print(
@@ -206,13 +208,30 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             for axis in node.buffer_at:
                 print(f"{sch}.reverse_compute_at(O_W0, {axis})", file=outf)
         if node.pack_at and not cast_mode:
-            for axis, v in node.pack_at.items():
+            for axis, packs in node.pack_at.items():
                 # FIXME: If the target is not nvgpu and is shared do not do the async copy
                 pipeline_async = False
-                for inp_idx, mtype, pad, alignment in v:
+                for pack in packs:
+                    inp_idx = pack.input_idx
                     print(f"{sch}.compute_at(I_R{inp_idx}, {axis})", file=outf)
+                    if pack.layout is not None:
+                        lam = tvm_layout_lambda(pack.layout)
+                        print(
+                            f'{sch}.transform_layout(I_R{inp_idx}, ("write", 0), {lam})',
+                            file=outf,
+                        )
+                        pieces = pack.layout.pieces
+                        if any(p.pad for p in pieces):
+                            in_dims = [pack.layout.dims.index(p.dim) for p in pieces]
+                            print(
+                                f"pad_packed_buffer({sch}, I_R{inp_idx}, {axis}, "
+                                f"dims={in_dims}, cuts={[p.cut or 0 for p in pieces]}, "
+                                f"pads={[p.pad for p in pieces]})",
+                                file=outf,
+                            )
+                    # The padding of a layout is part of it
                     dim, factor, offset = tvm_cache_read_factor_offset(
-                        self._op, inp_idx, pad
+                        self._op, inp_idx, pack.pad and pack.layout is None
                     )
                     if factor != 0:
                         print(
@@ -220,9 +239,12 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                             f"axis={dim}, factor={factor}, offset={offset})",
                             file=outf,
                         )
-                    if mtype in ("shared", "shared.dyn") and alignment is not None:
+                    if (
+                        pack.mtype in ("shared", "shared.dyn")
+                        and pack.alignment is not None
+                    ):
                         self._dump_async_copy_distribution(
-                            node, inp_idx, mtype, alignment
+                            node, inp_idx, pack.mtype, pack.alignment
                         )
                         pipeline_async = True
                 if pipeline_async:
@@ -346,10 +368,10 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         sch = self._sch_var
         outf = self._outf
 
-        def is_async(mtype: str | None, alignment: int | None) -> bool:
-            return mtype in ("shared", "shared.dyn") and alignment is not None
+        def is_async(pack: PackSpec) -> bool:
+            return pack.mtype in ("shared", "shared.dyn") and pack.alignment is not None
 
-        if not any(is_async(mtype, alignment) for _, mtype, _, alignment in packs):
+        if not any(is_async(pack) for pack in packs):
             # No shared, aligned copy: nothing to pipeline
             return
         if not node.interchange or axis == node.interchange[-1]:
@@ -364,9 +386,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             return
         if any(baxis in node.gpu_thread for baxis in node.buffer_at):
             return
-        stage = [
-            0 if is_async(mtype, alignment) else 1 for _, mtype, _, alignment in packs
-        ] + [1]
+        stage = [0 if is_async(pack) else 1 for pack in packs] + [1]
         order = list(range(len(packs) + 1))
         print(f'{sch}.annotate({axis}, "software_pipeline_stage", {stage})', file=outf)
         print(f'{sch}.annotate({axis}, "software_pipeline_order", {order})', file=outf)
@@ -398,6 +418,34 @@ def tvm_cache_read_factor_offset(
     elt_size = np.dtype(input_spec["dtype"]).itemsize
     elts_per_line = line_size // elt_size
     return -2, elts_per_line * num_sets, elts_per_line
+
+
+def tvm_layout_lambda(layout: Layout) -> str:
+    """Returns the index map of a layout as the source of a python lambda.
+
+    For instance (k,j)->(j,k,j#16) gives
+    lambda d0, d1: (d1 // 16, d0, d1 % 16,).
+    """
+    var = {dim: f"d{idx}" for idx, dim in enumerate(layout.dims)}
+    cuts: dict[str, list[int]] = {dim: [] for dim in layout.dims}
+    for piece in layout.pieces:
+        if piece.cut is not None:
+            cuts[piece.dim].append(piece.cut)
+    exprs: list[str] = []
+    count: dict[str, int] = {dim: 0 for dim in layout.dims}
+    for piece in layout.pieces:
+        # The n-th piece of a dimension is its index modulo the previous cut,
+        # divided by the next cut
+        n = count[piece.dim]
+        count[piece.dim] += 1
+        dim_cuts = cuts[piece.dim]
+        expr = var[piece.dim]
+        if n > 0:
+            expr = f"{expr} % {dim_cuts[n - 1]}"
+        if n < len(dim_cuts):
+            expr = f"({expr}) // {dim_cuts[n]}" if n > 0 else f"{expr} // {dim_cuts[n]}"
+        exprs.append(expr)
+    return f"lambda {', '.join(var.values())}: ({', '.join(exprs)},)"
 
 
 def tvm_update_loopnest_for_codegen(sched: LoopNest) -> LoopNest:
@@ -572,11 +620,19 @@ class TVMScheduler(itf.schd.Scheduler):
         pad: bool = False,
         alignment: int | None = None,
         root: str = DEFAULT_ROOT,
+        layout: str | None = None,
     ) -> None:
         assert mtype is None or mtype in _TVM_MEM_SCOPES
         assert input_idx >= 0 and input_idx < len(self._op.np_inputs_spec())
         assert alignment is None or alignment > 0
-        self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root)
+        if layout is not None:
+            if alignment is not None:
+                raise NotImplementedError(
+                    "TVM: pack_at layout with alignment is not supported yet"
+                )
+            shape = self._op.np_inputs_spec()[input_idx]["shape"]
+            parse_layout(layout).apply_sample({}).check_shape(shape)
+        self._plain_sch.pack_at(axis, input_idx, mtype, pad, alignment, root, layout)
 
     @override
     def vectorize(

@@ -23,6 +23,7 @@ from .TVMScheduleTransforms import (
     distribute_async_copy,
     externalize_tile_below,
     loop_partition_rebased,
+    pad_packed_buffer,
 )
 
 __all__ = [
@@ -94,6 +95,7 @@ class TVMSchedulableExprTIR(TVMSchedulableExpr):
             "distribute_async_copy": distribute_async_copy,
             "loop_partition_rebased": loop_partition_rebased,
             "externalize_tile_below": externalize_tile_below,
+            "pad_packed_buffer": pad_packed_buffer,
         }
         for sched in schedule_map.values():
             if sched:

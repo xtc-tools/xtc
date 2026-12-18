@@ -66,12 +66,14 @@ print(f"CODE: {res}")
 # CHECK-NEXT:      transform.annotate %loops_9 "./i1" : !transform.any_op
 # CHECK-NEXT:      %tiled_linalg_op_10, %loops_11 = transform.structured.tile_using_for %tiled_linalg_op_8 tile_sizes [0, 1, 0] : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
 # CHECK-NEXT:      transform.annotate %loops_11 "./j1" : !transform.any_op
+# CHECK-NEXT:      %packing_op, %transformed = transform.xtc.promote_with_layout %tiled_linalg_op_10 at %loops_5 input(1) layout_dims = [0, 1] layout_cuts = [0, 0] : (!transform.any_op, !transform.any_op) -> (!transform.any_op, !transform.any_op)
 # CHECK-NEXT:      transform.loop.unroll %loops_9 {factor = 2 : i64} : !transform.any_op
 # CHECK-NEXT:      transform.yield 
 # CHECK-NEXT:    }
 # CHECK-NEXT:  }
 # CHECK-NEXT:  
 # CHECK-NEXT:  // -----// IR Dump After transform //----- //
+# CHECK-NEXT:  #map = affine_map<()[s0, s1] -> (s0 + s1)>
 # CHECK-NEXT:  module attributes {transform.with_named_sequence} {
 # CHECK-NEXT:    func.func @matmul(%arg0: memref<4x512xf32> {llvm.noalias}, %arg1: memref<512x32xf32> {llvm.noalias}, %arg2: memref<4x32xf32> {llvm.noalias}) {
 # CHECK-NEXT:      %cst = arith.constant 0.000000e+00 : f32
@@ -101,44 +103,49 @@ print(f"CODE: {res}")
 # CHECK-NEXT:        scf.for %arg4 = %c0_4 to %c4_5 step %c2 {
 # CHECK-NEXT:          %subview_6 = memref.subview %subview[%arg4, 0] [2, 1] [1, 1] : memref<4x1xf32, strided<[512, 1], offset: ?>> to memref<2x1xf32, strided<[512, 1], offset: ?>>
 # CHECK-NEXT:          %subview_7 = memref.subview %subview_2[0, 0] [1, 32] [1, 1] : memref<1x32xf32, strided<[32, 1], offset: ?>> to memref<1x32xf32, strided<[32, 1], offset: ?>>
+# CHECK-NEXT:          %alloca = memref.alloca() {alignment = 256 : i64} : memref<1x32xf32>
+# CHECK-NEXT:          linalg.copy ins(%subview_7 : memref<1x32xf32, strided<[32, 1], offset: ?>>) outs(%alloca : memref<1x32xf32>)
 # CHECK-NEXT:          %subview_8 = memref.subview %subview_3[%arg4, 0] [2, 32] [1, 1] : memref<4x32xf32, strided<[32, 1]>> to memref<2x32xf32, strided<[32, 1], offset: ?>>
 # CHECK-NEXT:          %c0_9 = arith.constant 0 : index
 # CHECK-NEXT:          %c32 = arith.constant 32 : index
 # CHECK-NEXT:          %c16 = arith.constant 16 : index
 # CHECK-NEXT:          scf.for %arg5 = %c0_9 to %c32 step %c16 {
 # CHECK-NEXT:            %subview_10 = memref.subview %subview_6[0, 0] [2, 1] [1, 1] : memref<2x1xf32, strided<[512, 1], offset: ?>> to memref<2x1xf32, strided<[512, 1], offset: ?>>
-# CHECK-NEXT:            %subview_11 = memref.subview %subview_7[0, %arg5] [1, 16] [1, 1] : memref<1x32xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:            %subview_12 = memref.subview %subview_8[0, %arg5] [2, 16] [1, 1] : memref<2x32xf32, strided<[32, 1], offset: ?>> to memref<2x16xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:            %c0_13 = arith.constant 0 : index
-# CHECK-NEXT:            %c2_14 = arith.constant 2 : index
-# CHECK-NEXT:            %c1_15 = arith.constant 1 : index
-# CHECK-NEXT:            %c2_16 = arith.constant 2 : index
-# CHECK-NEXT:            %subview_17 = memref.subview %subview_10[%c0_13, 0] [1, 1] [1, 1] : memref<2x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
-# CHECK-NEXT:            %subview_18 = memref.subview %subview_11[0, 0] [1, 16] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:            %subview_19 = memref.subview %subview_12[%c0_13, 0] [1, 16] [1, 1] : memref<2x16xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:            %c0_20 = arith.constant 0 : index
-# CHECK-NEXT:            %c16_21 = arith.constant 16 : index
-# CHECK-NEXT:            %c1_22 = arith.constant 1 : index
-# CHECK-NEXT:            scf.for %arg6 = %c0_20 to %c16_21 step %c1_22 {
-# CHECK-NEXT:              %subview_30 = memref.subview %subview_17[0, 0] [1, 1] [1, 1] : memref<1x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
-# CHECK-NEXT:              %subview_31 = memref.subview %subview_18[0, %arg6] [1, 1] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x1xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:              %subview_32 = memref.subview %subview_19[0, %arg6] [1, 1] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x1xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:              linalg.matmul {__xtc_id_C_} ins(%subview_30, %subview_31 : memref<1x1xf32, strided<[512, 1], offset: ?>>, memref<1x1xf32, strided<[32, 1], offset: ?>>) outs(%subview_32 : memref<1x1xf32, strided<[32, 1], offset: ?>>)
+# CHECK-NEXT:            %subview_11 = memref.subview %subview_8[0, %arg5] [2, 16] [1, 1] : memref<2x32xf32, strided<[32, 1], offset: ?>> to memref<2x16xf32, strided<[32, 1], offset: ?>>
+# CHECK-NEXT:            %c0_12 = arith.constant 0 : index
+# CHECK-NEXT:            %c2_13 = arith.constant 2 : index
+# CHECK-NEXT:            %c1_14 = arith.constant 1 : index
+# CHECK-NEXT:            %c2_15 = arith.constant 2 : index
+# CHECK-NEXT:            %subview_16 = memref.subview %subview_10[%c0_12, 0] [1, 1] [1, 1] : memref<2x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
+# CHECK-NEXT:            %subview_17 = memref.subview %subview_11[%c0_12, 0] [1, 16] [1, 1] : memref<2x16xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
+# CHECK-NEXT:            %c0_18 = arith.constant 0 : index
+# CHECK-NEXT:            %c16_19 = arith.constant 16 : index
+# CHECK-NEXT:            %c1_20 = arith.constant 1 : index
+# CHECK-NEXT:            scf.for %arg6 = %c0_18 to %c16_19 step %c1_20 {
+# CHECK-NEXT:              %subview_27 = memref.subview %subview_16[0, 0] [1, 1] [1, 1] : memref<1x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
+# CHECK-NEXT:              %subview_28 = memref.subview %subview_17[0, %arg6] [1, 1] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x1xf32, strided<[32, 1], offset: ?>>
+# CHECK-NEXT:              %2 = affine.apply #map()[%arg5, %arg6]
+# CHECK-NEXT:              %3 = affine.apply #map()[%arg5, %arg6]
+# CHECK-NEXT:              %subview_29 = memref.subview %alloca[0, %3] [1, 1] [1, 1] : memref<1x32xf32> to memref<f32, strided<[], offset: ?>>
+# CHECK-NEXT:              %expand_shape = memref.expand_shape %subview_29 [] output_shape [1, 1] : memref<f32, strided<[], offset: ?>> into memref<1x1xf32, strided<[1, 1], offset: ?>>
+# CHECK-NEXT:              linalg.matmul {__xtc_id_C_} ins(%subview_27, %expand_shape : memref<1x1xf32, strided<[512, 1], offset: ?>>, memref<1x1xf32, strided<[1, 1], offset: ?>>) outs(%subview_28 : memref<1x1xf32, strided<[32, 1], offset: ?>>)
 # CHECK-NEXT:            } {"./j1"}
-# CHECK-NEXT:            %c1_23 = arith.constant 1 : index
-# CHECK-NEXT:            %0 = arith.muli %c1_15, %c1_23 : index
-# CHECK-NEXT:            %1 = arith.addi %c0_13, %0 : index
-# CHECK-NEXT:            %subview_24 = memref.subview %subview_10[%1, 0] [1, 1] [1, 1] : memref<2x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
-# CHECK-NEXT:            %subview_25 = memref.subview %subview_11[0, 0] [1, 16] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:            %subview_26 = memref.subview %subview_12[%1, 0] [1, 16] [1, 1] : memref<2x16xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:            %c0_27 = arith.constant 0 : index
-# CHECK-NEXT:            %c16_28 = arith.constant 16 : index
-# CHECK-NEXT:            %c1_29 = arith.constant 1 : index
-# CHECK-NEXT:            scf.for %arg6 = %c0_27 to %c16_28 step %c1_29 {
-# CHECK-NEXT:              %subview_30 = memref.subview %subview_24[0, 0] [1, 1] [1, 1] : memref<1x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
-# CHECK-NEXT:              %subview_31 = memref.subview %subview_25[0, %arg6] [1, 1] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x1xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:              %subview_32 = memref.subview %subview_26[0, %arg6] [1, 1] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x1xf32, strided<[32, 1], offset: ?>>
-# CHECK-NEXT:              linalg.matmul {__xtc_id_C_} ins(%subview_30, %subview_31 : memref<1x1xf32, strided<[512, 1], offset: ?>>, memref<1x1xf32, strided<[32, 1], offset: ?>>) outs(%subview_32 : memref<1x1xf32, strided<[32, 1], offset: ?>>)
+# CHECK-NEXT:            %c1_21 = arith.constant 1 : index
+# CHECK-NEXT:            %0 = arith.muli %c1_14, %c1_21 : index
+# CHECK-NEXT:            %1 = arith.addi %c0_12, %0 : index
+# CHECK-NEXT:            %subview_22 = memref.subview %subview_10[%1, 0] [1, 1] [1, 1] : memref<2x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
+# CHECK-NEXT:            %subview_23 = memref.subview %subview_11[%1, 0] [1, 16] [1, 1] : memref<2x16xf32, strided<[32, 1], offset: ?>> to memref<1x16xf32, strided<[32, 1], offset: ?>>
+# CHECK-NEXT:            %c0_24 = arith.constant 0 : index
+# CHECK-NEXT:            %c16_25 = arith.constant 16 : index
+# CHECK-NEXT:            %c1_26 = arith.constant 1 : index
+# CHECK-NEXT:            scf.for %arg6 = %c0_24 to %c16_25 step %c1_26 {
+# CHECK-NEXT:              %subview_27 = memref.subview %subview_22[0, 0] [1, 1] [1, 1] : memref<1x1xf32, strided<[512, 1], offset: ?>> to memref<1x1xf32, strided<[512, 1], offset: ?>>
+# CHECK-NEXT:              %subview_28 = memref.subview %subview_23[0, %arg6] [1, 1] [1, 1] : memref<1x16xf32, strided<[32, 1], offset: ?>> to memref<1x1xf32, strided<[32, 1], offset: ?>>
+# CHECK-NEXT:              %2 = affine.apply #map()[%arg5, %arg6]
+# CHECK-NEXT:              %3 = affine.apply #map()[%arg5, %arg6]
+# CHECK-NEXT:              %subview_29 = memref.subview %alloca[0, %3] [1, 1] [1, 1] : memref<1x32xf32> to memref<f32, strided<[], offset: ?>>
+# CHECK-NEXT:              %expand_shape = memref.expand_shape %subview_29 [] output_shape [1, 1] : memref<f32, strided<[], offset: ?>> into memref<1x1xf32, strided<[1, 1], offset: ?>>
+# CHECK-NEXT:              linalg.matmul {__xtc_id_C_} ins(%subview_27, %expand_shape : memref<1x1xf32, strided<[512, 1], offset: ?>>, memref<1x1xf32, strided<[1, 1], offset: ?>>) outs(%subview_28 : memref<1x1xf32, strided<[32, 1], offset: ?>>)
 # CHECK-NEXT:            } {"./j1"}
 # CHECK-NEXT:          } {"./j"}
 # CHECK-NEXT:        } {"./i"}
