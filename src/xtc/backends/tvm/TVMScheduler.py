@@ -106,6 +106,10 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             LoopNestBuilder.from_plain_node_schedule(derived)
         )
         assert nest.root_node is not None
+        # the producer splits create a new sch, get the blocks from it
+        names = [derived.node_name, *self._chained_consumers]
+        for idx, name in enumerate(names):
+            print(f'O_F{idx} = {sch}.get_sblock("{name}")', file=self._outf)
         # O_F0 has one loop per dim, as unit loops are preserved
         self._dump_schedule_node(
             "O_F0", derived.dims, nest, nest.root_node, outer_loops=True
