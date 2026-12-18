@@ -99,8 +99,8 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  sch.reorder(b, h, w, r, s, c, f)
 # CHECK-NEXT:  sch.reverse_compute_at(O_F0, w, preserve_unit_loops=True)
 # CHECK-NEXT:  sch.vectorize(f)
-# CHECK-NEXT:  *_, mul_b, mul_h, mul_w, mul_f, = sch.get_loops(O_F0)
-# CHECK-NEXT:  sch.reorder(mul_f, mul_b, mul_h, mul_w)
+# CHECK-NEXT:  *_, _, _, _, mul_f, = sch.get_loops(O_F0)
+# CHECK-NEXT:  sch.reorder(mul_f)
 # CHECK-NEXT:  sch.vectorize(mul_f)
 # CHECK-NEXT:  sch.reverse_compute_inline(O_F1)
 # CHECK-NEXT:  sch.reverse_compute_inline(O_F2)
@@ -131,8 +131,8 @@ print(f"CODE: {res}")
 # CHECK-NEXT:                          T.reads(conv[v_b, v_h, v_w, v_f], _0[v_b, v_h + v_r, v_w + v_s, v_c], _1[v_r, v_s, v_c, v_f])
 # CHECK-NEXT:                          T.writes(conv[v_b, v_h, v_w, v_f])
 # CHECK-NEXT:                          conv[v_b, v_h, v_w, v_f] = conv[v_b, v_h, v_w, v_f] + _0[v_b, v_h + v_r, v_w + v_s, v_c] * _1[v_r, v_s, v_c, v_f]
-# CHECK-NEXT:              for ax3 in T.vectorized(16):
-# CHECK-NEXT:                  for ax0, ax1, ax2 in T.grid(1, 1, 1):
+# CHECK-NEXT:              for ax0, ax1, ax2 in T.grid(1, 1, 1):
+# CHECK-NEXT:                  for ax3 in T.vectorized(16):
 # CHECK-NEXT:                      with T.sblock("mul"):
 # CHECK-NEXT:                          v_i = T.axis.spatial(1, ax0)
 # CHECK-NEXT:                          v_j = T.axis.spatial(8, h + ax1)

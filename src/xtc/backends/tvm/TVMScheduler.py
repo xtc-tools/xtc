@@ -173,9 +173,14 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         assert node is not None, "unexpected undefined node"
         sch = self._sch_var
         outf = self._outf
-        # skip the enclosing loops shared with the producer of a fused block
-        prefix = "*_, " if outer_loops else ""
-        print(f"{prefix}{', '.join(dims)}, = {sch}.get_loops({block})", file=outf)
+        if outer_loops:
+            # skip the enclosing loops shared with the producer of a fused
+            # block, only its loops in the consumer interchange are scheduled
+            loops = [dim if dim in node.interchange else "_" for dim in dims]
+            dims = [dim for dim in dims if dim in node.interchange]
+            print(f"*_, {', '.join(loops)}, = {sch}.get_loops({block})", file=outf)
+        else:
+            print(f"{', '.join(dims)}, = {sch}.get_loops({block})", file=outf)
         has_cast_stage = self._op.operator.has_cast_stage()
         if node.fuse_consumer_at and not cast_mode:
             if has_cast_stage:

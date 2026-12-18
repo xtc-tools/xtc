@@ -88,8 +88,8 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  sch.compute_at(I_F0, r)
 # CHECK-NEXT:  sch.reverse_compute_at(O_F0, w, preserve_unit_loops=True)
 # CHECK-NEXT:  sch.vectorize(f)
-# CHECK-NEXT:  *_, relu_b, relu_h, relu_w, relu_f, = sch.get_loops(O_F0)
-# CHECK-NEXT:  sch.reorder(relu_f, relu_b, relu_h, relu_w)
+# CHECK-NEXT:  *_, _, _, _, relu_f, = sch.get_loops(O_F0)
+# CHECK-NEXT:  sch.reorder(relu_f)
 # CHECK-NEXT:  sch.vectorize(relu_f)
 # CHECK-NEXT:  sch = decompose_reduction_initializers(sch)
 # CHECK-NEXT:  
@@ -129,8 +129,8 @@ print(f"CODE: {res}")
 # CHECK-NEXT:                              T.reads(conv[v_b, v_h, v_w, v_f], pad[v_b, v_h * 2 + v_r, v_w * 2 + v_s, v_c], _1[v_r, v_s, v_c, v_f])
 # CHECK-NEXT:                              T.writes(conv[v_b, v_h, v_w, v_f])
 # CHECK-NEXT:                              conv[v_b, v_h, v_w, v_f] = conv[v_b, v_h, v_w, v_f] + pad[v_b, v_h * 2 + v_r, v_w * 2 + v_s, v_c] * _1[v_r, v_s, v_c, v_f]
-# CHECK-NEXT:              for ax3 in T.vectorized(16):
-# CHECK-NEXT:                  for ax0, ax1, ax2 in T.grid(1, 1, 1):
+# CHECK-NEXT:              for ax0, ax1, ax2 in T.grid(1, 1, 1):
+# CHECK-NEXT:                  for ax3 in T.vectorized(16):
 # CHECK-NEXT:                      with T.sblock("relu"):
 # CHECK-NEXT:                          v_i = T.axis.spatial(1, ax0)
 # CHECK-NEXT:                          v_j = T.axis.spatial(4, h + ax1)
