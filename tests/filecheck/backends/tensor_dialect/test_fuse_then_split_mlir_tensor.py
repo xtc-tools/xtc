@@ -23,8 +23,8 @@ sch = impl.get_scheduler(default_node="conv")
 # fuse above split
 sch.split("r", {"r0": 0, "r1": 2})
 sch.interchange(["b", "h", "w", "r0","r1"])
-sch.interchange(["s", "c", "f"],"./r0")
-sch.interchange(["s", "c", "f"],"./r1")
+sch.interchange(["r", "s", "c", "f"], "./r0")
+sch.interchange(["r", "s", "c", "f"], "./r1")
 sch.fuse_producer_at("w", 0,".")
 sch.fuse_consumer_at("w",".")
 sched = sch.schedule()
@@ -100,54 +100,64 @@ print(f"CODE: {res}")
 # CHECK-NEXT:          %subview_4 = memref.subview %arg6[0, 0, %arg5, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x4x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
 # CHECK-NEXT:          %subview_5 = memref.subview %subview_3[0, 0, 0, 0] [1, 2, 5, 3] [1, 1, 1, 1] : memref<1x5x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x2x5x3xf32, strided<[432, 36, 3, 1], offset: ?>>
 # CHECK-NEXT:          %subview_6 = memref.subview %arg1[0, 0, 0, 0] [2, 5, 3, 16] [1, 1, 1, 1] : memref<5x5x3x16xf32> to memref<2x5x3x16xf32, strided<[240, 48, 16, 1]>>
-# CHECK-NEXT:          %4 = scf.for %arg7 = %c0 to %c5 step %c1 iter_args(%arg8 = %subview_4) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:            %subview_10 = memref.subview %subview_5[0, 0, %arg7, 0] [1, 2, 1, 3] [1, 1, 1, 1] : memref<1x2x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x2x1x3xf32, strided<[432, 36, 3, 1], offset: ?>>
-# CHECK-NEXT:            %subview_11 = memref.subview %subview_6[0, %arg7, 0, 0] [2, 1, 3, 16] [1, 1, 1, 1] : memref<2x5x3x16xf32, strided<[240, 48, 16, 1]>> to memref<2x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:            %6 = scf.for %arg9 = %c0 to %c3 step %c1 iter_args(%arg10 = %arg8) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:              %subview_12 = memref.subview %subview_10[0, 0, 0, %arg9] [1, 2, 1, 1] [1, 1, 1, 1] : memref<1x2x1x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x2x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>
-# CHECK-NEXT:              %subview_13 = memref.subview %subview_11[0, 0, %arg9, 0] [2, 1, 1, 16] [1, 1, 1, 1] : memref<2x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<2x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:              %7 = scf.for %arg11 = %c0 to %c16 step %c1 iter_args(%arg12 = %arg10) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:                %subview_14 = memref.subview %subview_13[0, 0, 0, %arg11] [2, 1, 1, 1] [1, 1, 1, 1] : memref<2x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<2x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:                %subview_15 = memref.subview %arg12[0, 0, 0, %arg11] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:                linalg.generic {indexing_maps = [#map3, #map4, #map5], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]} ins(%subview_12, %subview_14 : memref<1x2x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>, memref<2x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>) outs(%subview_15 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>) attrs =  {__xtc_id_conv_} {
-# CHECK-NEXT:                ^bb0(%in: f32, %in_17: f32, %out: f32):
-# CHECK-NEXT:                  %8 = arith.mulf %in, %in_17 fastmath<fast> : f32
-# CHECK-NEXT:                  %9 = arith.addf %out, %8 fastmath<fast> : f32
-# CHECK-NEXT:                  linalg.yield %9 : f32
-# CHECK-NEXT:                }
-# CHECK-NEXT:                %subview_16 = memref.subview %arg12[0, 0, 0, %arg11] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:                memref.copy %subview_15, %subview_16 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:                scf.yield %arg12 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:              } {"./r0/f"}
+# CHECK-NEXT:          %4 = scf.for %arg7 = %c0 to %c2 step %c1 iter_args(%arg8 = %subview_4) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:            %subview_10 = memref.subview %subview_5[0, %arg7, 0, 0] [1, 1, 5, 3] [1, 1, 1, 1] : memref<1x2x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x1x5x3xf32, strided<[432, 36, 3, 1], offset: ?>>
+# CHECK-NEXT:            %subview_11 = memref.subview %subview_6[%arg7, 0, 0, 0] [1, 5, 3, 16] [1, 1, 1, 1] : memref<2x5x3x16xf32, strided<[240, 48, 16, 1]>> to memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:            %6 = scf.for %arg9 = %c0 to %c5 step %c1 iter_args(%arg10 = %arg8) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:              %subview_12 = memref.subview %subview_10[0, 0, %arg9, 0] [1, 1, 1, 3] [1, 1, 1, 1] : memref<1x1x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x1x1x3xf32, strided<[432, 36, 3, 1], offset: ?>>
+# CHECK-NEXT:              %subview_13 = memref.subview %subview_11[0, %arg9, 0, 0] [1, 1, 3, 16] [1, 1, 1, 1] : memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:              %7 = scf.for %arg11 = %c0 to %c3 step %c1 iter_args(%arg12 = %arg10) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:                %subview_14 = memref.subview %subview_12[0, 0, 0, %arg11] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>
+# CHECK-NEXT:                %subview_15 = memref.subview %subview_13[0, 0, %arg11, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:                %8 = scf.for %arg13 = %c0 to %c16 step %c1 iter_args(%arg14 = %arg12) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:                  %subview_16 = memref.subview %subview_15[0, 0, 0, %arg13] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:                  %subview_17 = memref.subview %arg14[0, 0, 0, %arg13] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                  linalg.generic {indexing_maps = [#map3, #map4, #map5], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]} ins(%subview_14, %subview_16 : memref<1x1x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>, memref<1x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>) outs(%subview_17 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>) attrs =  {__xtc_id_conv_} {
+# CHECK-NEXT:                  ^bb0(%in: f32, %in_19: f32, %out: f32):
+# CHECK-NEXT:                    %9 = arith.mulf %in, %in_19 fastmath<fast> : f32
+# CHECK-NEXT:                    %10 = arith.addf %out, %9 fastmath<fast> : f32
+# CHECK-NEXT:                    linalg.yield %10 : f32
+# CHECK-NEXT:                  }
+# CHECK-NEXT:                  %subview_18 = memref.subview %arg14[0, 0, 0, %arg13] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                  memref.copy %subview_17, %subview_18 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                  scf.yield %arg14 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                } {"./r0/f"}
+# CHECK-NEXT:                scf.yield %8 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:              } {"./r0/c"}
 # CHECK-NEXT:              scf.yield %7 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:            } {"./r0/c"}
+# CHECK-NEXT:            } {"./r0/s"}
 # CHECK-NEXT:            scf.yield %6 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:          } {"./r0/s"}
+# CHECK-NEXT:          } {"./r0/r"}
 # CHECK-NEXT:          %subview_7 = memref.subview %subview_3[0, 2, 0, 0] [1, 3, 5, 3] [1, 1, 1, 1] : memref<1x5x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x3x5x3xf32, strided<[432, 36, 3, 1], offset: ?>>
 # CHECK-NEXT:          %subview_8 = memref.subview %arg1[2, 0, 0, 0] [3, 5, 3, 16] [1, 1, 1, 1] : memref<5x5x3x16xf32> to memref<3x5x3x16xf32, strided<[240, 48, 16, 1], offset: 480>>
-# CHECK-NEXT:          %5 = scf.for %arg7 = %c0 to %c5 step %c1 iter_args(%arg8 = %4) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:            %subview_10 = memref.subview %subview_7[0, 0, %arg7, 0] [1, 3, 1, 3] [1, 1, 1, 1] : memref<1x3x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x3x1x3xf32, strided<[432, 36, 3, 1], offset: ?>>
-# CHECK-NEXT:            %subview_11 = memref.subview %subview_8[0, %arg7, 0, 0] [3, 1, 3, 16] [1, 1, 1, 1] : memref<3x5x3x16xf32, strided<[240, 48, 16, 1], offset: 480>> to memref<3x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:            %6 = scf.for %arg9 = %c0 to %c3 step %c1 iter_args(%arg10 = %arg8) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:              %subview_12 = memref.subview %subview_10[0, 0, 0, %arg9] [1, 3, 1, 1] [1, 1, 1, 1] : memref<1x3x1x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x3x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>
-# CHECK-NEXT:              %subview_13 = memref.subview %subview_11[0, 0, %arg9, 0] [3, 1, 1, 16] [1, 1, 1, 1] : memref<3x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<3x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:              %7 = scf.for %arg11 = %c0 to %c16 step %c1 iter_args(%arg12 = %arg10) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
-# CHECK-NEXT:                %subview_14 = memref.subview %subview_13[0, 0, 0, %arg11] [3, 1, 1, 1] [1, 1, 1, 1] : memref<3x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<3x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>
-# CHECK-NEXT:                %subview_15 = memref.subview %arg12[0, 0, 0, %arg11] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:                linalg.generic {indexing_maps = [#map3, #map4, #map5], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]} ins(%subview_12, %subview_14 : memref<1x3x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>, memref<3x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>) outs(%subview_15 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>) attrs =  {__xtc_id_conv_} {
-# CHECK-NEXT:                ^bb0(%in: f32, %in_17: f32, %out: f32):
-# CHECK-NEXT:                  %8 = arith.mulf %in, %in_17 fastmath<fast> : f32
-# CHECK-NEXT:                  %9 = arith.addf %out, %8 fastmath<fast> : f32
-# CHECK-NEXT:                  linalg.yield %9 : f32
-# CHECK-NEXT:                }
-# CHECK-NEXT:                %subview_16 = memref.subview %arg12[0, 0, 0, %arg11] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:                memref.copy %subview_15, %subview_16 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:                scf.yield %arg12 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:              } {"./r1/f"}
+# CHECK-NEXT:          %5 = scf.for %arg7 = %c0 to %c3 step %c1 iter_args(%arg8 = %4) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:            %subview_10 = memref.subview %subview_7[0, %arg7, 0, 0] [1, 1, 5, 3] [1, 1, 1, 1] : memref<1x3x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x1x5x3xf32, strided<[432, 36, 3, 1], offset: ?>>
+# CHECK-NEXT:            %subview_11 = memref.subview %subview_8[%arg7, 0, 0, 0] [1, 5, 3, 16] [1, 1, 1, 1] : memref<3x5x3x16xf32, strided<[240, 48, 16, 1], offset: 480>> to memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:            %6 = scf.for %arg9 = %c0 to %c5 step %c1 iter_args(%arg10 = %arg8) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:              %subview_12 = memref.subview %subview_10[0, 0, %arg9, 0] [1, 1, 1, 3] [1, 1, 1, 1] : memref<1x1x5x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x1x1x3xf32, strided<[432, 36, 3, 1], offset: ?>>
+# CHECK-NEXT:              %subview_13 = memref.subview %subview_11[0, %arg9, 0, 0] [1, 1, 3, 16] [1, 1, 1, 1] : memref<1x5x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:              %7 = scf.for %arg11 = %c0 to %c3 step %c1 iter_args(%arg12 = %arg10) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:                %subview_14 = memref.subview %subview_12[0, 0, 0, %arg11] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x3xf32, strided<[432, 36, 3, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>
+# CHECK-NEXT:                %subview_15 = memref.subview %subview_13[0, 0, %arg11, 0] [1, 1, 1, 16] [1, 1, 1, 1] : memref<1x1x3x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:                %8 = scf.for %arg13 = %c0 to %c16 step %c1 iter_args(%arg14 = %arg12) -> (memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) {
+# CHECK-NEXT:                  %subview_16 = memref.subview %subview_15[0, 0, 0, %arg13] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[240, 48, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>
+# CHECK-NEXT:                  %subview_17 = memref.subview %arg14[0, 0, 0, %arg13] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                  linalg.generic {indexing_maps = [#map3, #map4, #map5], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]} ins(%subview_14, %subview_16 : memref<1x1x1x1xf32, strided<[432, 36, 3, 1], offset: ?>>, memref<1x1x1x1xf32, strided<[240, 48, 16, 1], offset: ?>>) outs(%subview_17 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>) attrs =  {__xtc_id_conv_} {
+# CHECK-NEXT:                  ^bb0(%in: f32, %in_19: f32, %out: f32):
+# CHECK-NEXT:                    %9 = arith.mulf %in, %in_19 fastmath<fast> : f32
+# CHECK-NEXT:                    %10 = arith.addf %out, %9 fastmath<fast> : f32
+# CHECK-NEXT:                    linalg.yield %10 : f32
+# CHECK-NEXT:                  }
+# CHECK-NEXT:                  %subview_18 = memref.subview %arg14[0, 0, 0, %arg13] [1, 1, 1, 1] [1, 1, 1, 1] : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                  memref.copy %subview_17, %subview_18 : memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>> to memref<1x1x1x1xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                  scf.yield %arg14 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:                } {"./r1/f"}
+# CHECK-NEXT:                scf.yield %8 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
+# CHECK-NEXT:              } {"./r1/c"}
 # CHECK-NEXT:              scf.yield %7 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:            } {"./r1/c"}
+# CHECK-NEXT:            } {"./r1/s"}
 # CHECK-NEXT:            scf.yield %6 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>
-# CHECK-NEXT:          } {"./r1/s"}
+# CHECK-NEXT:          } {"./r1/r"}
 # CHECK-NEXT:          linalg.generic {indexing_maps = [#map1, #map6, #map1], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%5, %cst : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>, f32) outs(%5 : memref<1x1x1x16xf32, strided<[256, 64, 16, 1], offset: ?>>) attrs =  {"__xtc_id_%4_"} {
 # CHECK-NEXT:          ^bb0(%in: f32, %in_10: f32, %out: f32):
 # CHECK-NEXT:            %6 = arith.maximumf %in, %in_10 : f32

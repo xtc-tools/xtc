@@ -28,12 +28,12 @@ def sched_tile2p(sch):
     sch.tile("k", {"k1": 13})
     sch.interchange(["i", "i1", "j", "k", "j1", "k1", "i2", "j2"])
     sch.parallelize(["i", "i1"])
-    sch.unroll({"j2": 64, "k1": 13, "i2": 4})
+    sch.unroll({"k1": 13, "i2": 4})
     sch.vectorize(["j2"])
     # Expected in MLIR schedule
     return [
         "permutation={'.': ['./i', './i1', './j', './k', './j1', './k1', './i2', './j2']}",
-        "unrolling={'./j2': 64, './k1': 13, './i2': 4}",
+        "unrolling={'./k1': 13, './i2': 4}",
         "vectorization=['./j2']",
         "parallelization=['./i', './i1']",
     ]
@@ -44,7 +44,7 @@ def sched_tile3wc(sch):
     sch.tile("k", {"k1": 13})
     sch.interchange(["i", "j", "i1", "j1", "k", "i2", "j2", "k1", "i3", "j3"])
     sch.parallelize(["i", "j"])
-    sch.unroll({"k1": 13, "i3": 4, "j3": 64})
+    sch.unroll({"k1": 13, "i3": 4})
     sch.vectorize(["j3"])
     sch.buffer_at("j")
     sch.buffer_at("j1")
@@ -53,7 +53,7 @@ def sched_tile3wc(sch):
         "permutation={'.': ['./i', './j', './i1', './j1', './k', './i2', './j2', './k1', './i3', './j3']",
         "vectorization=['./j3']",
         "parallelization=['./i', './j']",
-        "unrolling={'./k1': 13, './i3': 4, './j3': 64}",
+        "unrolling={'./k1': 13, './i3': 4}",
     ]
 
 def sched_nested_split(sch):
@@ -67,7 +67,7 @@ def sched_nested_split(sch):
             leaf = f"{iroot}/{jname}"
             sch.tile("i", {"i_col": i_tile[iroot]}, root=leaf)
             sch.tile("j", {"j_reg": j_reg, "j_lane": 8}, root=leaf)
-            sch.interchange(["i", "j", "k", "i_col", "j_reg", "j_lane"], root=leaf)
+            sch.interchange(["j", "k", "i_col", "j_reg", "j_lane"], root=leaf)
             sch.vectorize(["j_lane"], root=leaf)
             sch.unroll({"i_col": i_tile[iroot], "j_reg": j_reg // 8}, root=leaf)
     # Expected in MLIR schedule

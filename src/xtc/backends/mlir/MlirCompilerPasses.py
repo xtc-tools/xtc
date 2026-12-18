@@ -864,16 +864,12 @@ class MlirProgramInsertTransformPass:
         # ultimately put less pressure on opt/llc front-end
         # https://llvm.org/docs/LangRef.html#llvm-loop
         for dim_name in reversed(permutation):
-            if (
-                dim_name in schedule.unrolling
-                and dim_name not in schedule.vectorization
-            ):
+            factor = schedule.unrolling.get(dim_name, 0)
+            if factor > 0 and dim_name not in schedule.vectorization:
                 # if the tensor dialect is being used, unroll after bufferization
                 if not self._post_bufferize_sequence:
                     assert self._named_sequence is not None
-                    loop_unroll(
-                        sched_state.all_loops[dim_name], schedule.unrolling[dim_name]
-                    )
+                    loop_unroll(sched_state.all_loops[dim_name], factor)
                 else:
                     with (
                         InsertionPoint.at_block_begin(
@@ -887,7 +883,7 @@ class MlirProgramInsertTransformPass:
                             target=self._post_bufferize_sequence.bodyTarget,
                             op_attrs={dim_name: UnitAttr.get()},
                         )
-                        loop_unroll(handle, schedule.unrolling[dim_name])
+                        loop_unroll(handle, factor)
 
     def _distribute_loop(
         self,

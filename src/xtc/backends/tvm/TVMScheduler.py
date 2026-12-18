@@ -6,25 +6,34 @@ from __future__ import annotations
 
 import sys
 from abc import ABC, abstractmethod
-from typing_extensions import override
-from typing import TextIO, TypeAlias
+from dataclasses import dataclass, field
 from io import StringIO
-import numpy as np
-from copy import deepcopy
+from itertools import pairwise
+from typing import TextIO, TypeAlias
 
-from xtc.utils.math import pow2divisor
+import numpy as np
+from typing_extensions import override
+
+import xtc.backends.tvm as backend
+import xtc.itf as itf
 from xtc.itf.graph import Graph
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
-from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 from xtc.schedules.consumer_fusion import (
     XTCGraphConsumerView,
     consumer_chain,
     consumer_schedule,
 )
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
+from xtc.schedules.loop_nest_analysis import (
+    LoopNestAnalysis,
+    analyze_loop_nest,
+)
 from xtc.schedules.loop_nest_builder import LoopNestBuilder
-import xtc.backends.tvm as backend
-import xtc.itf as itf
+from xtc.schedules.loop_nest_transform import (
+    loop_nest_unroll_as_full,
+    loop_nest_vectorize_as_pow2,
+)
+from xtc.schedules.plain_schedule import PlainNodeSchedule, PlainNodeScheduler
 
 from .TVMOps import TVMOperation
 
@@ -32,13 +41,31 @@ from .TVMOps import TVMOperation
 # from op name to the TVM schedule string
 ScheduleImpl: TypeAlias = dict[str, str]
 _GPU_DIM = {0: "x", 1: "y", 2: "z"}
-# Storage scopes accepted by tvm cache_read/cache_write
 _TVM_MEM_SCOPES = {"global", "shared", "local", "warp", "shared.dyn"}
 
 
 class TVMScheduleEmitter(ABC):
     @abstractmethod
     def emit(self, scheduler: "TVMScheduler"): ...
+
+
+@dataclass
+class _LoopScope:
+    """Complete TVM-visible chain and the loops transformable in this scope.
+
+    get_loops stops at the nearest TVM scope block; enclosing loops beyond a
+    partition wrapper are intentionally unavailable, not guessed or sliced out.
+    Variables are rebound against the whole visible chain after reconstruction.
+    Tile prefixes identify levels already materialized by an
+    ancestor, independently of the local names used in a branch.
+    """
+
+    chain: list[str]
+    available: list[str]
+    base: dict[str, str]  # Bare dimension names in this scope.
+    active: dict[str, str]  # Innermost levels for further tiling or splitting.
+    prefixes: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
+    extents: dict[str, int | None] = field(default_factory=dict)
 
 
 class TVMScheduleEmitterTIR(TVMScheduleEmitter):
@@ -53,315 +80,385 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         self._op = op
         self._graph = graph
         self._chained_consumers: list[str] = []
-        # schedule of the first fused consumer, the chain is inlined in it
         self._consumer_schedule: PlainNodeSchedule | None = None
         self._obj_var = obj_var
         self._sch_var = sch_var
         self._outf = outf
 
-    def _dump_schedule(self, sched: LoopNest, plain: PlainNodeSchedule):
-        root = sched.root_node
-        if root is None:
-            return
-        block = "O"
-        sch = self._sch_var
-        outf = self._outf
-        print(f'{block} = {sch}.get_sblock("{self._op.name}")', file=outf)
-        self._init_fused_consumers(root, plain)
-        dims = sched.abstract_dims
-        self._dump_schedule_node(block, dims, sched, root)
-        self._dump_consumer_schedule()
-        # A fused cast stage is scheduled with the consumers
-        if not root.fuse_consumer_at:
-            self._dump_cast_schedule(root, sched)
-        print(
-            f"{sch} = decompose_reduction_initializers({sch})",
-            file=outf,
-        )
+    def _line(self, text: str) -> None:
+        print(text, file=self._outf)
 
-    def _init_fused_consumers(
-        self, root: LoopNestNode, plain: PlainNodeSchedule
-    ) -> None:
-        """Set the chained consumers and the first fused consumer schedule."""
-        if self._graph is None or not root.fuse_consumer_at:
-            return
-        chain = consumer_chain(XTCGraphConsumerView(self._graph), self._op.name)
-        if not chain:
-            return
-        if any(root.fuse_consumer_at.values()):
-            # The first consumer is fused through get_consumers
-            self._chained_consumers = [consumer.name for consumer in chain[1:]]
-        fuse_axis, _ = plain.fused_consumers[0]
-        self._consumer_schedule = consumer_schedule(
-            plain, chain[0], fuse_axis, chain[0].name, chain[0].name
+    def _bind_loops(self, block: str, scope: _LoopScope) -> None:
+        # Partition/rebase reconstructs the entire Schedule and invalidates even
+        # ancestor RVs. Never carry a handle across that reconstruction.
+        self._line(f"__loops = {self._sch_var}.get_loops({block})")
+        self._line(
+            f"assert len(__loops) == {len(scope.chain)}, "
+            f"'unexpected physical loop chain for {block}'"
         )
-
-    def _dump_consumer_schedule(self) -> None:
-        """Schedule the first consumer, and inline the chained consumers in it."""
-        derived = self._consumer_schedule
-        if derived is None:
-            return
-        sch = self._sch_var
-        nest = tvm_update_loopnest_for_codegen(
-            LoopNestBuilder.from_plain_node_schedule(derived)
-        )
-        assert nest.root_node is not None
-        # the producer splits create a new sch, get the blocks from it
-        names = [derived.node_name, *self._chained_consumers]
-        for idx, name in enumerate(names):
-            print(f'O_F{idx} = {sch}.get_sblock("{name}")', file=self._outf)
-        # O_F0 has one loop per dim, as unit loops are preserved
-        self._dump_schedule_node(
-            "O_F0", derived.dims, nest, nest.root_node, outer_loops=True
-        )
-        # the chained consumers are inlined in the first consumer block
-        for idx in range(1, len(self._chained_consumers) + 1):
-            print(f"{sch}.reverse_compute_inline(O_F{idx})", file=self._outf)
-
-    def _dump_tile_splits(self, t_axes: list[str], node: LoopNestNode) -> list[str]:
-        """Emit the tile splits of the axes and return all the axis names."""
-        sch = self._sch_var
-        outf = self._outf
-        axes: list[str] = []
-        for t_axis in t_axes:
-            t_tiles = node.tiles.get(t_axis, {})
-            t_names = [t_axis] + list(t_tiles)
-            axes += t_names
-            if not t_tiles:
-                continue
-            tile_sizes = list(t_tiles.values())
-            factors = [
-                outer // inner for outer, inner in zip(tile_sizes, tile_sizes[1:])
-            ]
-            factors.append(tile_sizes[-1])
-            t_factors = ["None"] + [str(factor) for factor in factors]
-            print(
-                f"{', '.join(t_names)}, = {sch}.split({t_axis}, factors=[{', '.join(t_factors)}])",
-                file=outf,
-            )
-        return axes
-
-    def _dump_cast_schedule(self, node: LoopNestNode, sched: LoopNest) -> None:
-        """Mirror the schedule on the cast stage of mixed type computation.
-
-        The cast stage has the spatial dims of the operation only, without
-        gpu thread bindings it stays on the host side where the tvm
-        pipeline cannot lower its casts and the compilation fails. Replay
-        the schedule of the main block on the cast stage: tiles, loop
-        order, block/thread mapping, split, unroll, vectorize and
-        parallelization, restricted to the spatial dims of the cast stage.
-        """
-        # TODO: Currently has_cast_stage depend of the attribute acc_dtype
-        # if it is added to operator that does not do the cast it will do an error
-        if not self._op.operator.has_cast_stage():
-            return
-        block = "O_cast"
-        sch = self._sch_var
-        outf = self._outf
-        spatial_dims = list(self._op.operator.dims("P"))
-        print(f'{block} = {sch}.get_sblock("{self._op.name}_cast")', file=outf)
-        self._dump_schedule_node(
-            block, spatial_dims, sched, node, cast_mode=True, cast_root=True
-        )
+        if scope.chain:
+            self._line(f"{', '.join(scope.chain)}, = __loops")
 
     def _dump_schedule_node(
         self,
         block: str,
-        dims: list[str],
-        sched: LoopNest,
         node: LoopNestNode,
+        path: str,
+        scope: _LoopScope,
+        analysis: LoopNestAnalysis,
+        *,
+        inside_parallel: bool = False,
         cast_mode: bool = False,
-        cast_root: bool = False,
-        outer_loops: bool = False,
-    ):
-        assert node is not None, "unexpected undefined node"
+        consumer_loops: list[str] | None = None,
+    ) -> None:
         sch = self._sch_var
-        outf = self._outf
-        if outer_loops:
-            # skip the enclosing loops shared with the producer of a fused
-            # block, only its loops in the consumer interchange are scheduled
-            loops = [dim if dim in node.interchange else "_" for dim in dims]
-            dims = [dim for dim in dims if dim in node.interchange]
-            print(f"*_, {', '.join(loops)}, = {sch}.get_loops({block})", file=outf)
+        if consumer_loops is not None:
+            # Ignore enclosing producer loops and unit consumer dims that
+            # have no copied loop below the fusion point.
+            self._line(f"*_, {', '.join(consumer_loops)}, = {sch}.get_loops({block})")
+        elif node.is_root and scope.chain:
+            # Keep the conventional root spelling; tuple unpacking validates
+            # its exact arity just as the explicit child-chain check does.
+            self._line(f"{', '.join(scope.chain)}, = {sch}.get_loops({block})")
         else:
-            print(f"{', '.join(dims)}, = {sch}.get_loops({block})", file=outf)
-        has_cast_stage = self._op.operator.has_cast_stage()
-        if node.fuse_consumer_at and not cast_mode:
+            self._bind_loops(block, scope)
+        assert len(node.splits) <= 1
+
+        packs = {} if cast_mode else node.pack_at
+        buffers = {} if cast_mode else node.buffer_at
+        producers = {} if cast_mode else node.fuse_producer_at
+        consumers = {} if cast_mode else node.fuse_consumer_at
+        has_cast_stage = bool(consumers) and self._op.operator.has_cast_stage()
+        if consumers:
             if has_cast_stage:
-                # The output of the op is the cast stage, fuse it before
-                # its consumer
-                print(f'O_cast = {sch}.get_sblock("{self._op.name}_cast")', file=outf)
+                self._line(f'O_cast = {sch}.get_sblock("{self._op.name}_cast")')
             if self._consumer_schedule is not None:
-                # get_consumers may return the consumers in another order
                 name = self._consumer_schedule.node_name
-                print(f'O_F0 = {sch}.get_sblock("{name}")', file=outf)
+                self._line(f'O_F0 = {sch}.get_sblock("{name}")')
             else:
                 producer = "O_cast" if has_cast_stage else block
-                print(f"O_F0 = {sch}.get_consumers({producer})[0]", file=outf)
-            for idx, name in enumerate(self._chained_consumers, start=1):
-                print(f'O_F{idx} = {sch}.get_sblock("{name}")', file=outf)
-        if node.pack_at and not cast_mode:
-            scope_of = {
-                inp_idx: (mtype if mtype is not None else "global")
-                for inp in node.pack_at.values()
-                for inp_idx, mtype, _, _ in inp
+                self._line(f"O_F0 = {sch}.get_consumers({producer})[0]")
+            if self._consumer_schedule is None:
+                for idx, name in enumerate(self._chained_consumers, start=1):
+                    self._line(f'O_F{idx} = {sch}.get_sblock("{name}")')
+        scopes = {
+            inp_idx: mtype or "global"
+            for entries in packs.values()
+            for inp_idx, mtype, _, _ in entries
+        }
+        for inp_idx, cache_scope in scopes.items():
+            self._line(
+                f'I_R{inp_idx} = {sch}.cache_read({block}, {inp_idx}, "{cache_scope}")'
+            )
+        if buffers:
+            cache_scope = next(iter(buffers.values())) or "global"
+            self._line(f'O_W0 = {sch}.cache_write({block}, 0, "{cache_scope}")')
+        for prod_idx in dict.fromkeys(producers.values()):
+            self._line(f"I_F{prod_idx} = {sch}.get_producers({block})[{prod_idx}]")
+
+        aliases = dict(scope.base)
+        tiles = {
+            axis: dict(chain)
+            for axis, chain in node.tiles.items()
+            if not cast_mode or axis in scope.active
+        }
+        # A base loop explicitly above the partition is shared. Its descendants
+        # determine which tile prefix has to exist before partitioning it away.
+        for axis, prefix in analysis.shared_prefixes[path].items():
+            if cast_mode and axis not in scope.active:
+                continue
+            assert prefix  # Checked analysis rejects incompatible alternatives.
+
+            # Use the first requesting descendant's names only as readable
+            # generated identifiers, never as identities across scopes.
+            def names_for(current: LoopNestNode, tile_axis: str) -> list[str]:
+                local = current.tiles.get(tile_axis, {})
+                if local:
+                    return list(local)
+                for child in current.children:
+                    names = names_for(child, tile_axis)
+                    if names:
+                        return names
+                return []
+
+            names = next(
+                (
+                    child_names
+                    for child in node.children
+                    if (child_names := names_for(child, axis))
+                ),
+                [],
+            )
+            existing = tiles.setdefault(axis, {})
+            existing_sizes = list(existing.values())
+            # Descendant requirements may name a suffix of pre-existing tiles
+            # or new levels below them. Materialize refinements here while the
+            # enclosing level is still accessible, before the partition.
+            matched = 0
+            if prefix[0] in existing_sizes:
+                offset = existing_sizes.index(prefix[0])
+                for size, existing_size in zip(prefix, existing_sizes[offset:]):
+                    if size != existing_size:
+                        break
+                    matched += 1
+            pending = prefix[matched:]
+            assert (
+                not pending or not existing_sizes or pending[0] <= existing_sizes[-1]
+            ), (
+                f"Shared tile prefix for axis {axis} at {path} disagrees with analysis: "
+                f"{prefix} versus {existing_sizes}."
+            )
+            # Names are cosmetic: never overwrite a local declaration or let
+            # two shared axes acquire the same local alias.
+            used = set(node.interchange) | aliases.keys() | set(scope.chain)
+            used.update(name for chain in tiles.values() for name in chain)
+            for index, size in enumerate(pending, start=matched):
+                tile_name = names[index] if index < len(names) else None
+                if tile_name is None or tile_name in used:
+                    stem = f"__t_{axis}_{len(existing)}"
+                    tile_name = stem
+                    suffix = 0
+                    while tile_name in used:
+                        suffix += 1
+                        tile_name = f"{stem}_{suffix}"
+                existing[tile_name] = size
+                used.add(tile_name)
+
+        for axis in dict.fromkeys([*scope.active, *tiles]):
+            requested = tiles.get(axis, {})
+            if not requested:
+                continue
+            previous = scope.prefixes.get(axis, [])
+            sizes = list(requested.values())
+            # A branch can repeat a shared prefix, start at one of its inner
+            # levels, or request a new refinement of the innermost active tile.
+            # Local names alone cannot distinguish these three cases.
+            start = next(
+                (index for index, (size, _) in enumerate(previous) if size == sizes[0]),
+                len(previous),
+            )
+            matched = 0
+            for (name, size), (existing_size, var) in zip(
+                requested.items(), previous[start:]
+            ):
+                if size != existing_size:
+                    break
+                aliases[name] = var
+                matched += 1
+            residual = list(requested.items())[matched:]
+            assert not previous or not residual or residual[0][1] <= previous[-1][0], (
+                f"Tile refinement for axis {axis} at {path} disagrees with analysis: "
+                f"{sizes} versus {[size for size, _ in previous]}."
+            )
+            if not residual:
+                continue
+            target = previous[-1][1] if previous else scope.active.get(axis)
+            assert target is not None
+            assert target in scope.available
+            generated: list[str] = []
+            for name, _ in residual:
+                var = name
+                suffix = 0
+                while var in scope.chain or var in generated:
+                    suffix += 1
+                    var = f"{name}_{suffix}"
+                generated.append(var)
+                aliases[name] = var
+            residual_sizes = [size for _, size in residual]
+            if any(outer % inner for outer, inner in pairwise(residual_sizes)):
+                # Non-dividing tile spans cannot be represented by factor
+                # ratios. Split each level so its local bound is preserved.
+                current = target
+                for var, size in zip(generated, residual_sizes):
+                    self._line(
+                        f"{current}, {var}, = {sch}.split({current}, "
+                        f"factors=[None, {size}])"
+                    )
+                    index = scope.chain.index(current) + 1
+                    scope.chain[index:index] = [var]
+                    index = scope.available.index(current) + 1
+                    scope.available[index:index] = [var]
+                    current = var
+            else:
+                factors = [
+                    outer // inner for outer, inner in pairwise(residual_sizes)
+                ] + [residual_sizes[-1]]
+                self._line(
+                    f"{', '.join([target] + generated)}, = {sch}.split({target}, "
+                    f"factors=[None, {', '.join(map(str, factors))}])"
+                )
+                index = scope.chain.index(target) + 1
+                scope.chain[index:index] = generated
+                index = scope.available.index(target) + 1
+                scope.available[index:index] = generated
+            scope.prefixes[axis] = previous + list(zip(residual_sizes, generated))
+            scope.active[axis] = generated[-1]
+            scope.extents[axis] = residual_sizes[-1]
+
+        split_axis = next(iter(node.splits), None)
+        if cast_mode and split_axis not in scope.active:
+            split_axis = None
+        split_target: str | None = None
+        if split_axis is not None:
+            split_target = scope.active[split_axis]
+            assert split_target in scope.available
+        ordered = list(
+            dict.fromkeys(
+                aliases[name]
+                for name in node.interchange
+                # Partition branch names in interchange are declarations,
+                # not physical loop aliases.
+                if name in aliases and aliases[name] in scope.available
+            )
+        )
+        if split_target is not None:
+            # The partitioned level itself belongs inside the partition point,
+            # even if the local incoming axis also occurs in interchange.
+            ordered = [var for var in ordered if var != split_target]
+            ordered.append(split_target)
+        reorder = list(dict.fromkeys(ordered + scope.available))
+        fixed = [var for var in scope.chain if var not in scope.available]
+        scope.chain = fixed + reorder
+        if reorder:
+            self._line(f"{sch}.reorder({', '.join(reorder)})")
+
+        def resolve(name: str) -> str:
+            var = aliases[name]
+            assert var in scope.chain
+            return var
+
+        for mapping, binding in (
+            (node.gpu_block, "blockIdx"),
+            (node.gpu_thread, "threadIdx"),
+        ):
+            for i, axis in enumerate(mapping):
+                if not cast_mode or axis in aliases:
+                    self._line(
+                        f"{sch}.bind({resolve(axis)}, '{binding}.{_GPU_DIM[i]}')"
+                    )
+        for axis in buffers:
+            self._line(f"{sch}.reverse_compute_at(O_W0, {resolve(axis)})")
+        for axis, entries in packs.items():
+            loop = resolve(axis)
+            pipeline_async = False
+            for inp_idx, mtype, pad, alignment in entries:
+                self._line(f"{sch}.compute_at(I_R{inp_idx}, {loop})")
+                dim, factor, offset = tvm_cache_read_factor_offset(
+                    self._op, inp_idx, pad
+                )
+                if factor:
+                    self._line(
+                        f"{sch}.storage_align(I_R{inp_idx}, 0, axis={dim}, "
+                        f"factor={factor}, offset={offset})"
+                    )
+                if mtype in ("shared", "shared.dyn") and alignment is not None:
+                    self._dump_async_copy_distribution(node, inp_idx, mtype, alignment)
+                    pipeline_async = True
+            if pipeline_async:
+                self._dump_async_copy_annotations(node, axis, loop)
+        for axis, prod_idx in producers.items():
+            self._line(f"{sch}.compute_at(I_F{prod_idx}, {resolve(axis)})")
+        for axis in consumers:
+            loop = resolve(axis)
+            if has_cast_stage:
+                self._line(f"{sch}.reverse_compute_at(O_cast, {loop})")
+            unit_loops = ", preserve_unit_loops=True" if self._consumer_schedule else ""
+            self._line(f"{sch}.reverse_compute_at(O_F0, {loop}{unit_loops})")
+            if self._consumer_schedule is None:
+                for idx in range(1, len(self._chained_consumers) + 1):
+                    self._line(f"{sch}.reverse_compute_at(O_F{idx}, {loop})")
+        for axis, factor in node.unroll.items():
+            if factor == 0 or axis in node.vectorize:
+                continue
+            if cast_mode and axis not in aliases:
+                continue
+            self._line(f"{sch}.unroll({resolve(axis)})")
+        for axis in node.vectorize:
+            if not cast_mode or axis in aliases:
+                self._line(f"{sch}.vectorize({resolve(axis)})")
+        parallel: list[str] = []
+        if not inside_parallel and node.parallelize:
+            requested_parallel = {
+                resolve(axis)
+                for axis in node.parallelize
+                if not cast_mode or axis in aliases
             }
-            for inp_idx, scope in scope_of.items():
-                print(
-                    f'I_R{inp_idx} = {sch}.cache_read({block}, {inp_idx}, "{scope}")',
-                    file=outf,
-                )
-        if node.buffer_at and not cast_mode:
-            wscope = next(iter(node.buffer_at.values()))
-            wscope = wscope if wscope is not None else "global"
-            print(f'O_W0 = {sch}.cache_write({block}, 0, "{wscope}")', file=outf)
-        if node.fuse_producer_at and not cast_mode:
-            producers = list({idx: None for idx in node.fuse_producer_at.values()})
-            for prod_idx in producers:
-                print(
-                    f"I_F{prod_idx} = {sch}.get_producers({block})[{prod_idx}]",
-                    file=outf,
-                )
-        axes = self._dump_tile_splits(dims, node)
-        outer = [axis for axis in node.interchange if axis in axes]
-        reorder = outer + axes
-        split_axis: str | None = None
-        if node.splits:
-            maybe_axis = list(node.splits)[0]
-            if not cast_mode or maybe_axis in axes:
-                split_axis = maybe_axis
-                reorder = outer + [split_axis] + axes
-        reorder = list(dict.fromkeys(reorder))
-        inner = [axis for axis in reorder if axis not in outer]
-        print(f"{sch}.reorder({', '.join(reorder)})", file=outf)
-        if cast_mode:
-            # the reduction dims are not part of the cast stage, only
-            # schedule the axes derived from its spatial dims
-            cast_axes = set(axes)
-            if split_axis is not None and split_axis in axes:
-                cast_axes.add(split_axis)
-            for i, gpu_axis in enumerate(node.gpu_block):
-                if gpu_axis in cast_axes:
-                    print(
-                        f"{sch}.bind({gpu_axis}, 'blockIdx.{_GPU_DIM[i]}')",
-                        file=outf,
-                    )
-            if node.gpu_block:
-                for i, gpu_axis in enumerate(node.gpu_thread):
-                    if gpu_axis in cast_axes:
-                        print(
-                            f"{sch}.bind({gpu_axis}, 'threadIdx.{_GPU_DIM[i]}')",
-                            file=outf,
-                        )
-            for u_axis, _ in node.unroll.items():
-                if u_axis in cast_axes:
-                    print(f"{sch}.unroll({u_axis})", file=outf)
-            for v_axis in node.vectorize:
-                if v_axis in cast_axes:
-                    print(f"{sch}.vectorize({v_axis})", file=outf)
-            if node.parallelize:
-                parallelize = [axis for axis in node.parallelize if axis in cast_axes]
-                if parallelize:
-                    if len(parallelize) > 1:
-                        print(
-                            f"{parallelize[-1]} = {sch}.fuse({', '.join(parallelize)})",
-                            file=outf,
-                        )
-                    print(f"{sch}.parallel({parallelize[-1]})", file=outf)
-        else:
-            for i, gpu_axis in enumerate(node.gpu_block):
-                print(f"{sch}.bind({gpu_axis}, 'blockIdx.{_GPU_DIM[i]}')", file=outf)
-            # If there is no block there should be any gpu thread either
-            if node.gpu_block:
-                for i, gpu_axis in enumerate(node.gpu_thread):
-                    print(
-                        f"{sch}.bind({gpu_axis}, 'threadIdx.{_GPU_DIM[i]}')", file=outf
-                    )
-        if node.buffer_at and not cast_mode:
-            for axis in node.buffer_at:
-                print(f"{sch}.reverse_compute_at(O_W0, {axis})", file=outf)
-        if node.pack_at and not cast_mode:
-            for axis, v in node.pack_at.items():
-                # FIXME: If the target is not nvgpu and is shared do not do the async copy
-                pipeline_async = False
-                for inp_idx, mtype, pad, alignment in v:
-                    print(f"{sch}.compute_at(I_R{inp_idx}, {axis})", file=outf)
-                    dim, factor, offset = tvm_cache_read_factor_offset(
-                        self._op, inp_idx, pad
-                    )
-                    if factor != 0:
-                        print(
-                            f"{sch}.storage_align(I_R{inp_idx}, 0, ",
-                            f"axis={dim}, factor={factor}, offset={offset})",
-                            file=outf,
-                        )
-                    if mtype in ("shared", "shared.dyn") and alignment is not None:
-                        self._dump_async_copy_distribution(
-                            node, inp_idx, mtype, alignment
-                        )
-                        pipeline_async = True
-                if pipeline_async:
-                    self._dump_async_copy_annotations(node, axis)
-        if node.fuse_producer_at and not cast_mode:
-            for axis, prod_idx in node.fuse_producer_at.items():
-                print(f"{sch}.compute_at(I_F{prod_idx}, {axis})", file=outf)
-        if node.fuse_consumer_at and not cast_mode:
-            for axis in node.fuse_consumer_at:
-                if has_cast_stage:
-                    print(f"{sch}.reverse_compute_at(O_cast, {axis})", file=outf)
-                # keep a loop per consumer dim for its own schedule
-                unit_loops = (
-                    ", preserve_unit_loops=True"
-                    if self._consumer_schedule is not None
-                    else ""
-                )
-                print(f"{sch}.reverse_compute_at(O_F0, {axis}{unit_loops})", file=outf)
-                if self._consumer_schedule is None:
-                    for idx in range(1, len(self._chained_consumers) + 1):
-                        print(f"{sch}.reverse_compute_at(O_F{idx}, {axis})", file=outf)
-        if not cast_mode:
-            for u_axis, u_factor in node.unroll.items():
-                print(f"{sch}.unroll({u_axis})", file=outf)
-            for v_axis in node.vectorize:
-                print(f"{sch}.vectorize({v_axis})", file=outf)
-            if node.parallelize:
-                if len(node.parallelize) > 1:
-                    print(
-                        f"{node.parallelize[-1]} = {sch}.fuse({', '.join(node.parallelize)})",
-                        file=outf,
-                    )
-                print(
-                    f"{sch}.parallel({node.parallelize[-1]})",
-                    file=outf,
-                )
-        for external_axis, symbol in node.external_at.items():
+            for var in reorder:
+                # A partition consumes its target; fusing it would change
+                # what the cuts mean. Its branches have their own loop order.
+                if var == split_target:
+                    break
+                if var in requested_parallel:
+                    parallel.append(var)
+                elif parallel:
+                    break
+        if parallel:
+            if len(parallel) > 1:
+                self._line(f"{parallel[-1]} = {sch}.fuse({', '.join(parallel)})")
+                start = scope.chain.index(parallel[0])
+                scope.chain[start : start + len(parallel)] = [parallel[-1]]
+                scope.available = [
+                    var for var in scope.available if var not in parallel[:-1]
+                ]
+            self._line(f"{sch}.parallel({parallel[-1]})")
+            inside_parallel = True
+        for axis, symbol in node.external_at.items():
             if cast_mode:
                 continue
-            print(
-                f"{sch} = externalize_tile_below({sch}, {block}, "
-                f"{external_axis}, {symbol!r})",
-                file=outf,
+            self._line(
+                f"{sch} = externalize_tile_below({sch}, {block}, {resolve(axis)}, {symbol!r})"
             )
         if split_axis is not None:
-            splits = node.splits[split_axis]
-            split_factors = [str(x) for x in list(splits.values())[1:]]
-            print(
-                f"{sch}, {block}_SPLITS = loop_partition_rebased("
-                f"{sch}, {split_axis}, [{', '.join(split_factors)}, None])",
-                file=outf,
+            assert split_target is not None
+            starts = list(node.splits[split_axis].values())
+            extent = scope.extents.get(split_axis)
+            factors = [end - start for start, end in pairwise(starts)]
+            partition_factors = ", ".join(
+                [*(str(factor) for factor in factors), "None"]
             )
-            for idx, split in enumerate(splits):
-                split_block = f"{block}_{split_axis}_{idx}"
-                print(
-                    f"{split_block} = {block}_SPLITS[{idx}]",
-                    file=outf,
+            self._line(
+                f"{sch}, {block}_SPLITS = loop_partition_rebased("
+                f"{sch}, {split_target}, [{partition_factors}])"
+            )
+            position = scope.chain.index(split_target)
+            inner = scope.chain[position + 1 :]
+            branch_base = {
+                axis: var for axis, var in scope.base.items() if var in inner
+            }
+            branch_base[split_axis] = split_target
+            for index, child in enumerate(node.children):
+                child_block = f"{block}_{split_axis}_{index}"
+                self._line(f"{child_block} = {sch}.get_sblock({block}_SPLITS[{index}])")
+                child_active = dict(scope.active)
+                child_active[split_axis] = split_target
+                child_prefixes = {
+                    axis: list(chain)
+                    for axis, chain in scope.prefixes.items()
+                    if axis != split_axis
+                }
+                child_extents = dict(scope.extents)
+                child_extents[split_axis] = (
+                    factors[index]
+                    if index < len(factors)
+                    else extent - starts[index]
+                    if extent is not None
+                    else None
                 )
                 self._dump_schedule_node(
-                    split_block,
-                    inner,
-                    sched,
-                    node.children[idx],
-                    cast_mode,
+                    child_block,
+                    child,
+                    f"{path}/{child.root}",
+                    _LoopScope(
+                        scope.chain[position:],
+                        scope.chain[position:],
+                        branch_base,
+                        child_active,
+                        child_prefixes,
+                        child_extents,
+                    ),
+                    analysis,
+                    inside_parallel=inside_parallel,
+                    cast_mode=cast_mode,
                 )
 
     def _gpu_thread_extents(self, node: LoopNestNode) -> list[int]:
@@ -375,7 +472,8 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                     continue
                 idx = names.index(axis)
                 if idx + 1 < len(names):
-                    extent = chain[axis] // chain[names[idx + 1]]
+                    span = chain[names[idx + 1]]
+                    extent = (chain[axis] + span - 1) // span
                 else:
                     extent = chain[axis]
                 break
@@ -424,7 +522,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             file=self._outf,
         )
 
-    def _dump_async_copy_annotations(self, node: LoopNestNode, axis: str) -> None:
+    def _dump_async_copy_annotations(
+        self, node: LoopNestNode, axis: str, loop: str
+    ) -> None:
         # Annotate the pack loop so InjectSoftwarePipeline (in the s_tir
         # pipeline) turns the async global->shared copies into a software
         # pipeline; InjectPTXAsyncCopy then lowers them to cp.async.
@@ -454,27 +554,111 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             0 if is_async(mtype, alignment) else 1 for _, mtype, _, alignment in packs
         ] + [1]
         order = list(range(len(packs) + 1))
-        print(f'{sch}.annotate({axis}, "software_pipeline_stage", {stage})', file=outf)
-        print(f'{sch}.annotate({axis}, "software_pipeline_order", {order})', file=outf)
+        print(f'{sch}.annotate({loop}, "software_pipeline_stage", {stage})', file=outf)
+        print(f'{sch}.annotate({loop}, "software_pipeline_order", {order})', file=outf)
         print(
-            f'{sch}.annotate({axis}, "software_pipeline_async_stages", [0])',
+            f'{sch}.annotate({loop}, "software_pipeline_async_stages", [0])',
             file=outf,
         )
 
+    def _init_fused_consumers(
+        self, root: LoopNestNode, plain: PlainNodeSchedule
+    ) -> None:
+        if self._graph is None or not root.fuse_consumer_at:
+            return
+        chain = consumer_chain(XTCGraphConsumerView(self._graph), self._op.name)
+        if not chain:
+            return
+        if any(root.fuse_consumer_at.values()):
+            self._chained_consumers = [consumer.name for consumer in chain[1:]]
+        fuse_axis, _ = plain.fused_consumers[0]
+        self._consumer_schedule = consumer_schedule(
+            plain, chain[0], fuse_axis, chain[0].name, chain[0].name
+        )
+
+    def _dump_consumer_schedule(self) -> None:
+        derived = self._consumer_schedule
+        if derived is None:
+            return
+        nest = LoopNestBuilder.from_plain_node_schedule(derived)
+        root = nest.root_node
+        assert root is not None
+        physical_dims = [
+            dim if dim in root.interchange else "_" for dim in derived.dims
+        ]
+        nest = LoopNest([dim for dim in derived.dims if dim in root.interchange], root)
+        nest = loop_nest_unroll_as_full(loop_nest_vectorize_as_pow2(nest))
+        analysis = analyze_loop_nest(nest)
+        root = nest.root_node
+        assert root is not None
+        sch = self._sch_var
+        # Partitioning the producer rebuilds the schedule. Reacquire blocks by
+        # name instead of reusing the handles used to place the consumers.
+        for idx, name in enumerate([derived.node_name, *self._chained_consumers]):
+            self._line(f'O_F{idx} = {sch}.get_sblock("{name}")')
+        dims = nest.abstract_dims
+        base = dict(zip(dims, dims))
+        self._dump_schedule_node(
+            "O_F0",
+            root,
+            root.root,
+            _LoopScope(list(dims), list(dims), base, dict(base)),
+            analysis,
+            consumer_loops=physical_dims,
+        )
+        for idx in range(1, len(self._chained_consumers) + 1):
+            self._line(f"{sch}.reverse_compute_inline(O_F{idx})")
+
     @override
-    def emit(self, scheduler: "TVMScheduler"):
+    def emit(self, scheduler: "TVMScheduler") -> None:
         sched = scheduler.get_loop_nest()
-        sched = tvm_update_loopnest_for_codegen(sched)
-        sched.check()
-        self._dump_schedule(sched, scheduler._get_plain_schedule())
+        # Finish both generic rewrites before analysis or output. This keeps
+        # validation failures from producing a partial schedule script.
+        sched = loop_nest_vectorize_as_pow2(sched)
+        sched = loop_nest_unroll_as_full(sched)
+        analysis = analyze_loop_nest(sched)
+        if sched.root_node is None:
+            return
+        self._init_fused_consumers(sched.root_node, scheduler._get_plain_schedule())
+        self._line(f'O = {self._sch_var}.get_sblock("{self._op.name}")')
+        dims = sched.abstract_dims
+        base = dict(zip(dims, dims))
+        self._dump_schedule_node(
+            "O",
+            sched.root_node,
+            sched.root_node.root,
+            _LoopScope(list(dims), list(dims), base, dict(base)),
+            analysis,
+        )
+        self._dump_consumer_schedule()
+        if not sched.root_node.fuse_consumer_at and self._op.operator.has_cast_stage():
+            spatial = self._op.operator.dims("P")
+            cast_dims = [
+                dim
+                for dim, op_dim in zip(dims, self._op.operator.dims())
+                if op_dim in spatial
+            ]
+            base = dict(zip(cast_dims, cast_dims))
+            self._line(f'O_cast = {self._sch_var}.get_sblock("{self._op.name}_cast")')
+            self._dump_schedule_node(
+                "O_cast",
+                sched.root_node,
+                sched.root_node.root,
+                _LoopScope(list(cast_dims), list(cast_dims), base, dict(base)),
+                analysis,
+                cast_mode=True,
+            )
+        self._line(
+            f"{self._sch_var} = decompose_reduction_initializers({self._sch_var})"
+        )
 
 
 def tvm_cache_read_factor_offset(
     op: TVMOperation, input_idx: int, pad: bool
 ) -> tuple[int, int, int]:
-    input_spec = op.np_inputs_spec()[input_idx]
     if not pad:
         return 0, 0, 0
+    input_spec = op.np_inputs_spec()[input_idx]
     if len(input_spec["shape"]) < 2:
         return 0, 0, 0
     # Assume for CPU common number of sets and line size for L1
@@ -484,96 +668,6 @@ def tvm_cache_read_factor_offset(
     elt_size = np.dtype(input_spec["dtype"]).itemsize
     elts_per_line = line_size // elt_size
     return -2, elts_per_line * num_sets, elts_per_line
-
-
-def tvm_update_loopnest_for_codegen(sched: LoopNest) -> LoopNest:
-    def _update_loopnode(node: LoopNestNode) -> LoopNestNode:
-        axis_dim = {axis: dim for dim, tiles in node.tiles.items() for axis in tiles}
-        adjusted_tiles = {}
-        adjusted_unrolling = {
-            k: v for k, v in node.unroll.items() if k not in node.vectorize
-        }
-        adjusted_unrolls = list(adjusted_unrolling)
-        adjusted_vectorization = node.vectorize[:]
-        adjusted_permutation = node.interchange[:]
-        dims_to_update = set(
-            [
-                axis_dim.get(axis, axis)
-                for axis in adjusted_unrolls + adjusted_vectorization
-            ]
-        )
-        tiled_dims = list(node.tiles)
-        additional_dims = sorted(dims_to_update - set(tiled_dims))
-        for dim in tiled_dims + additional_dims:
-            dim_tiles = node.tiles.get(dim, {})
-            adjusted_dim_tiles = {}
-            for axis, size in {dim: 0, **dim_tiles}.items():
-                if size:
-                    adjusted_dim_tiles.update({axis: size})
-                if axis in adjusted_unrolling:
-                    assert axis not in adjusted_vectorization
-                    assert axis in adjusted_permutation
-                    unroll = adjusted_unrolling[axis]
-                    if size == 0 or unroll < size:
-                        axis_idx = adjusted_unrolls.index(axis)
-                        new_axis = f"__u_{axis}"
-                        adjusted_dim_tiles.update({new_axis: unroll})
-                        adjusted_unrolls[axis_idx] = new_axis
-                        del adjusted_unrolling[axis]
-                        adjusted_unrolling.update({new_axis: unroll})
-                        adjusted_permutation.insert(
-                            adjusted_permutation.index(axis) + 1,
-                            new_axis,
-                        )
-                elif axis in adjusted_vectorization:
-                    assert axis not in adjusted_unrolling
-                    assert axis in adjusted_permutation
-                    if size > 0:
-                        pow2 = pow2divisor(size)
-                        unroll = size // pow2
-                        if unroll > 1:
-                            axis_idx = adjusted_vectorization.index(axis)
-                            new_axis = f"__v_{axis}"
-                            adjusted_dim_tiles.update({new_axis: pow2})
-                            adjusted_vectorization[axis_idx] = new_axis
-                            adjusted_unrolls.append(axis)
-                            adjusted_unrolling.update({axis: unroll})
-                            adjusted_permutation.insert(
-                                adjusted_permutation.index(axis) + 1,
-                                new_axis,
-                            )
-            if adjusted_dim_tiles:
-                adjusted_tiles[dim] = adjusted_dim_tiles
-        adjusted_unrolling = {u: adjusted_unrolling[u] for u in adjusted_unrolls}
-        updated_node = LoopNestNode(
-            root=node.root,
-            tiles=adjusted_tiles,
-            splits=deepcopy(node.splits),
-            interchange=adjusted_permutation,
-            vectorize=adjusted_vectorization,
-            parallelize=deepcopy(node.parallelize),
-            unroll=adjusted_unrolling,
-            buffer_at=deepcopy(node.buffer_at),
-            pack_at=deepcopy(node.pack_at),
-            fuse_producer_at=deepcopy(node.fuse_producer_at),
-            fuse_consumer_at=deepcopy(node.fuse_consumer_at),
-            gpu_block=deepcopy(node.gpu_block),
-            gpu_thread=deepcopy(node.gpu_thread),
-            external_at=deepcopy(node.external_at),
-            split_origin=deepcopy(node.split_origin),
-        )
-        for child in node.children:
-            updated_child = _update_loopnode(child)
-            updated_node.add_child(updated_child)
-        return updated_node
-
-    root = sched.root_node
-    if root is not None:
-        root = _update_loopnode(root)
-    return LoopNest(
-        abstract_dims=sched.abstract_dims,
-        root_node=root,
-    )
 
 
 class TVMScheduler(itf.schd.Scheduler):
@@ -669,7 +763,7 @@ class TVMScheduler(itf.schd.Scheduler):
     @override
     def vectorize(
         self,
-        # widths are ignored: TVM has no masked vectorize
+        # TVM has no masked vectorize; widths guide loop normalization
         axes: list[str] | dict[str, int | None],
         root: str = DEFAULT_ROOT,
     ) -> None:
