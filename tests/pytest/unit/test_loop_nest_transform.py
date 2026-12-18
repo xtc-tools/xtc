@@ -521,12 +521,13 @@ def test_unroll_uses_common_branch_tile_stride() -> None:
     assert [_tile_sizes(child) for child in root.children] == [[8], [8]]
 
 
-def test_unit_unroll_leaves_branch_tiles_unchanged() -> None:
-    result = loop_nest_unroll_as_full(_unroll_above_branch_tiles(8, factor=1))
+@pytest.mark.parametrize("factor", [0, 1])
+def test_noop_unroll_leaves_branch_tiles_unchanged(factor: int) -> None:
+    result = loop_nest_unroll_as_full(_unroll_above_branch_tiles(8, factor=factor))
     root = result.root_node
     assert root is not None
     assert not root.tiles
-    assert not root.unroll
+    assert root.unroll == {"i": factor}
     assert [_tile_sizes(child) for child in root.children] == [[8], [8]]
 
 

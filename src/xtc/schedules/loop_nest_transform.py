@@ -127,8 +127,8 @@ def loop_nest_unroll_as_full(nest: LoopNest) -> LoopNest:
 
     For example, unrolling an untiled loop by four introduces a four-trip inner
     tile, then fully unrolls it. A factor covering every known trip is kept
-    unchanged on the original loop, with no additional tile. Factor-one
-    requests are no-ops. Tile spans differ from trip counts: unrolling the
+    unchanged on the original loop, with no additional tile. Factors zero and
+    one are no-ops. Tile spans differ from trip counts: unrolling the
     64-span loop above an 8-span tile by four introduces span 32, not span 4.
     Placement directives on a split loop move to the new inner loop.
 
@@ -143,9 +143,9 @@ def loop_nest_unroll_as_full(nest: LoopNest) -> LoopNest:
     for path, node in iter_loop_nodes(result):
         unroll: dict[str, int] = {}
         for target, factor in node.unroll.items():
-            if factor == 1:
-                # Do not turn a no-op into an enclosing tile that could take
-                # a shared refinement out of scope in the branches.
+            if factor <= 1:
+                # Preserve the recorded request without inserting a tile.
+                unroll[target] = factor
                 continue
             context = contexts[path][target]
             trips = context.trip_count

@@ -386,9 +386,9 @@ class ScheduleInterpreter:
                         f"{loop_name}'s size being unknown, an unroll factor is needed."
                     )
                 unroll_factor = sizes[loop_name]
-            elif isinstance(unroll_factor, int) and unroll_factor <= 0:
+            elif isinstance(unroll_factor, int) and unroll_factor < 0:
                 raise ScheduleInterpretError(
-                    f'`{{"unroll" = {unroll_factor}}}`: unroll parameter should be strictly positive.'
+                    f'`{{"unroll" = {unroll_factor}}}`: unroll parameter should be non-negative.'
                 )
             elif isinstance(unroll_factor, str) and loop_name in sizes:
                 if self.partial_unrolls:

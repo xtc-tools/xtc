@@ -508,10 +508,20 @@ def _validate_logical_scopes(
             node_contexts[name] = scope.loop_context(level)
         contexts[path] = node_contexts
 
+        active_unroll = set()
+        for name, factor in node.unroll.items():
+            if factor < 0:
+                raise LoopNestValidationError(
+                    f"Unroll factor for {name} must be non-negative at {path}.",
+                    node=node,
+                )
+            if factor > 1:
+                active_unroll.add(name)
+
         annotations = (
             set(node.vectorize)
             | set(node.parallelize)
-            | set(node.unroll)
+            | active_unroll
             | set(node.buffer_at)
             | set(node.pack_at)
             | set(node.fuse_producer_at)
@@ -534,7 +544,7 @@ def _validate_logical_scopes(
                 )
 
         execution_annotations: tuple[tuple[str, Iterable[str]], ...] = (
-            ("unroll", node.unroll),
+            ("unroll", active_unroll),
             ("vectorization", node.vectorize),
             ("parallelization", node.parallelize),
         )
@@ -548,14 +558,10 @@ def _validate_logical_scopes(
                         node=node,
                     )
 
-        for name, factor in node.unroll.items():
+        for name in active_unroll:
             if aliases[name] is split_target:
                 raise LoopNestValidationError(
                     f"Cannot unroll partition target {name} at {path}.", node=node
-                )
-            if factor <= 0:
-                raise LoopNestValidationError(
-                    f"Unroll factor for {name} must be positive at {path}.", node=node
                 )
 
         if node.vectorize:
@@ -722,7 +728,7 @@ def _check_external_consistency(nest: LoopNest) -> None:
                 )
             conflicts = (
                 set(descendants) & set(sched.vectorize)
-                | set(descendants) & set(sched.unroll)
+                | {name for name in descendants if sched.unroll.get(name, 0) > 1}
                 | set(descendants) & set(sched.parallelize)
             )
             if conflicts:

@@ -83,8 +83,9 @@ class LoopNestNode(Node["LoopNestNode"]):
     split, but remain valid dimension keys for tile declarations. Every local
     tile is listed in its node's interchange and resolves to an available loop.
     Only leaves may vectorize, and their vector loops must form a contiguous
-    innermost group in the resolved order. Unroll, vector, and parallel
-    annotations are mutually exclusive on each resolved loop.
+    innermost group in the resolved order. Unrolling by a factor greater than
+    one, vectorization, and parallelization are mutually exclusive on each
+    resolved loop.
 
     Attributes:
         root: Identifier of the node (either the base operation or
@@ -96,7 +97,7 @@ class LoopNestNode(Node["LoopNestNode"]):
         interchange: Ordered list of loop names defining the loop order.
         vectorize: List of loops to vectorize.
         parallelize: List of loops to parallelize.
-        unroll: Maps loop names to their unroll factors.
+        unroll: Maps loop names to non-negative factors. Zero and one are no-ops.
         buffer_at: Buffer configuration per axis. Maps axis names to optional
             memory types (mtype). None means default memory type.
         pack_at: Pack configuration per axis. Maps axis names to tuples of

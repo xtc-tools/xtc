@@ -194,8 +194,9 @@ class Scheduler(ABC):
     def unroll(self, unrolls: dict[str, int], root: str = DEFAULT_ROOT) -> None:
         """Apply unrolling on the given axes names.
 
-        Each named loop is unrolled with the specified positive factor.
-        It must not also have vector or parallel annotations.
+        Factors zero and one are recorded but do not unroll the loop.
+        A loop unrolled by a factor greater than one must not also have
+        vector or parallel annotations.
 
         Args:
             unrolls: dict of axes names and unroll factor
