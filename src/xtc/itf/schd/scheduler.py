@@ -194,9 +194,9 @@ class Scheduler(ABC):
     def unroll(self, unrolls: dict[str, int], root: str = DEFAULT_ROOT) -> None:
         """Apply unrolling on the given axes names.
 
-        Factors zero and one are recorded but do not unroll the loop.
-        Vectorization supersedes unrolling on the same loop. A loop unrolled
-        by a factor greater than one must not also be parallelized.
+        Factor zero is recorded but not lowered. Factor one requests explicit
+        unroll by one. Vectorization supersedes unrolling on the same loop.
+        A positive unroll factor cannot be combined with parallelization.
 
         Args:
             unrolls: dict of axes names and unroll factor

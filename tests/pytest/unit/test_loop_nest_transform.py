@@ -548,14 +548,35 @@ def test_unroll_uses_common_branch_tile_stride() -> None:
     assert [_tile_sizes(child) for child in root.children] == [[8], [8]]
 
 
-@pytest.mark.parametrize("factor", [0, 1])
-def test_noop_unroll_leaves_branch_tiles_unchanged(factor: int) -> None:
-    result = loop_nest_unroll_as_full(_unroll_above_branch_tiles(8, factor=factor))
+def test_zero_unroll_does_not_retile_branches() -> None:
+    result = loop_nest_unroll_as_full(_unroll_above_branch_tiles(8, factor=0))
     root = result.root_node
     assert root is not None
     assert not root.tiles
-    assert root.unroll == {"i": factor}
+    assert root.unroll == {"i": 0}
     assert [_tile_sizes(child) for child in root.children] == [[8], [8]]
+
+
+def test_unit_unroll_inserts_a_one_trip_tile() -> None:
+    source = _tiled_nest([8], unroll={"i#8": 1})
+    result = loop_nest_unroll_as_full(source)
+    root = result.root_node
+    assert root is not None
+    assert _tile_sizes(root) == [8, 1]
+    ((unrolled, factor),) = root.unroll.items()
+    assert (
+        analyze_loop_nest(result).loop_contexts["C"][unrolled].trip_count == factor == 1
+    )
+    assert _snapshot(loop_nest_unroll_as_full(result)) == _snapshot(result)
+
+
+def test_unit_unroll_rejects_retile_that_captures_a_branch_tile() -> None:
+    source = _unroll_above_branch_tiles(8, factor=1)
+    source.check()
+    with pytest.raises(
+        ScheduleValidationError, match="Tile tile .* outside its logical scope"
+    ):
+        loop_nest_unroll_as_full(source)
 
 
 @pytest.mark.parametrize("right_size", [4, None], ids=["different", "missing"])

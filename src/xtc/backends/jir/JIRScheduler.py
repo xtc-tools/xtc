@@ -161,7 +161,9 @@ class JIRSchedulerAdaptor:
         cmds = [
             f"update_props target={self._axes_map[axis]} unroll={size}"
             for axis, size in self.unrolled.items()
-            if size > 1 and dims[axis] != 1 and axis not in self.vectorized
+            if size > 0
+            and axis not in self.vectorized
+            and (size == 1 or dims[axis] != 1)
         ]
         return cmds
 

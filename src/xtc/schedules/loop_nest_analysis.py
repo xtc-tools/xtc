@@ -515,7 +515,7 @@ def _validate_logical_scopes(
                     f"Unroll factor for {name} must be non-negative at {path}.",
                     node=node,
                 )
-            if factor > 1:
+            if factor > 0:
                 active_unroll.add(name)
 
         annotations = (
@@ -731,7 +731,7 @@ def _check_external_consistency(nest: LoopNest) -> None:
                 )
             conflicts = (
                 set(descendants) & set(sched.vectorize)
-                | {name for name in descendants if sched.unroll.get(name, 0) > 1}
+                | {name for name in descendants if sched.unroll.get(name, 0) > 0}
                 | set(descendants) & set(sched.parallelize)
             )
             if conflicts:

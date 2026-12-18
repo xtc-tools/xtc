@@ -865,7 +865,7 @@ class MlirProgramInsertTransformPass:
         # https://llvm.org/docs/LangRef.html#llvm-loop
         for dim_name in reversed(permutation):
             factor = schedule.unrolling.get(dim_name, 0)
-            if factor > 1 and dim_name not in schedule.vectorization:
+            if factor > 0 and dim_name not in schedule.vectorization:
                 # if the tensor dialect is being used, unroll after bufferization
                 if not self._post_bufferize_sequence:
                     assert self._named_sequence is not None
