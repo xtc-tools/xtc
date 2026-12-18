@@ -195,8 +195,8 @@ class Scheduler(ABC):
         """Apply unrolling on the given axes names.
 
         Factors zero and one are recorded but do not unroll the loop.
-        A loop unrolled by a factor greater than one must not also have
-        vector or parallel annotations.
+        Vectorization supersedes unrolling on the same loop. A loop unrolled
+        by a factor greater than one must not also be parallelized.
 
         Args:
             unrolls: dict of axes names and unroll factor

@@ -368,8 +368,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                 for idx in range(1, len(self._chained_consumers) + 1):
                     self._line(f"{sch}.reverse_compute_at(O_F{idx}, {loop})")
         for axis, factor in node.unroll.items():
-            if factor > 1 and (not cast_mode or axis in aliases):
-                self._line(f"{sch}.unroll({resolve(axis)})")
+            if factor > 1 and axis not in node.vectorize:
+                if not cast_mode or axis in aliases:
+                    self._line(f"{sch}.unroll({resolve(axis)})")
         for axis in node.vectorize:
             if not cast_mode or axis in aliases:
                 self._line(f"{sch}.vectorize({resolve(axis)})")

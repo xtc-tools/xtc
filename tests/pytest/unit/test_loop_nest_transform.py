@@ -114,11 +114,13 @@ def test_bounded_vector_width_uses_known_lane_and_group_count(
 
 
 @pytest.mark.parametrize(("span", "lanes"), [(6, 2), (48, 16)])
+@pytest.mark.parametrize("explicit_unroll", [False, True])
 def test_vectorization_explicit_tile_has_exact_lane_and_group_structure(
-    span: int, lanes: int
+    span: int, lanes: int, explicit_unroll: bool
 ) -> None:
     target = f"i#{span}"
-    source = _tiled_nest([span], vectorize=[target])
+    unroll = {target: 2} if explicit_unroll else {}
+    source = _tiled_nest([span], vectorize=[target], unroll=unroll)
     before = _snapshot(source)
     result = _checked(loop_nest_vectorize_as_pow2(source))
     assert result.root_node is not None
@@ -194,6 +196,31 @@ def test_vectorization_with_unknown_extent_is_unchanged() -> None:
     source = LoopNest(["i"], LoopNestNode(root="C", interchange=["i"], vectorize=["i"]))
     result = _checked(loop_nest_vectorize_as_pow2(source))
     assert _snapshot(result) == _snapshot(source)
+
+
+def test_unroll_does_not_tile_a_vectorized_loop() -> None:
+    source = _tiled_nest([8], vectorize=["i#8"], unroll={"i#8": 2})
+    before = _snapshot(source)
+    result = loop_nest_unroll_as_full(loop_nest_vectorize_as_pow2(source))
+    assert _snapshot(source) == _snapshot(result) == before
+
+
+def test_vectorization_does_not_hide_an_invalid_unroll_factor() -> None:
+    source = _tiled_nest([8], vectorize=["i#8"], unroll={"i#8": -1})
+    with pytest.raises(ScheduleValidationError, match="must be non-negative"):
+        source.check()
+
+
+def test_vectorization_takes_precedence_in_parallel_conflicts() -> None:
+    source = _tiled_nest([8], vectorize=["i#8"], unroll={"i#8": 2})
+    root = source.root_node
+    assert root is not None
+    root.parallelize.append("i#8")
+    with pytest.raises(
+        ScheduleValidationError,
+        match="Cannot combine vectorization and parallelization",
+    ):
+        source.check()
 
 
 def test_unroll_base_axis_inserts_extent_above_existing_tile() -> None:

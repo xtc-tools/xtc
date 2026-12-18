@@ -83,9 +83,9 @@ class LoopNestNode(Node["LoopNestNode"]):
     split, but remain valid dimension keys for tile declarations. Every local
     tile is listed in its node's interchange and resolves to an available loop.
     Only leaves may vectorize, and their vector loops must form a contiguous
-    innermost group in the resolved order. Unrolling by a factor greater than
-    one, vectorization, and parallelization are mutually exclusive on each
-    resolved loop.
+    innermost group in the resolved order. Vectorization takes precedence over
+    unrolling on the same loop. Neither vectorization nor unrolling by a factor
+    greater than one can be combined with parallelization on that loop.
 
     Attributes:
         root: Identifier of the node (either the base operation or

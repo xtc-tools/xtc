@@ -543,8 +543,12 @@ def _validate_logical_scopes(
                     node=node,
                 )
 
+        vectors = {aliases[name] for name in node.vectorize}
+        # Vectorization supersedes unroll for execution conflicts, but the
+        # explicit unroll request still goes through its own validation.
+        unroll_only = [name for name in active_unroll if aliases[name] not in vectors]
         execution_annotations: tuple[tuple[str, Iterable[str]], ...] = (
-            ("unroll", active_unroll),
+            ("unroll", unroll_only),
             ("vectorization", node.vectorize),
             ("parallelization", node.parallelize),
         )
@@ -571,7 +575,6 @@ def _validate_logical_scopes(
                     f"{path} declares a partition.",
                     node=node,
                 )
-            vectors = {aliases[name] for name in node.vectorize}
             # The resolved order also includes loops omitted from interchange.
             first = next(i for i, level in enumerate(scope.levels) if level in vectors)
             for level in scope.levels[first + 1 :]:

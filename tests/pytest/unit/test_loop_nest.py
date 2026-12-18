@@ -633,7 +633,6 @@ def test_check_accepts_unroll_with_unknown_extent() -> None:
 @pytest.mark.parametrize(
     ("first", "second"),
     [
-        ("unroll", "vectorization"),
         ("unroll", "parallelization"),
         ("vectorization", "parallelization"),
     ],
