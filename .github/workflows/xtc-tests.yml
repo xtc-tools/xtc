@@ -127,6 +127,25 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y build-essential libomp5 binutils-aarch64-linux-gnu binutils-x86-64-linux-gnu libpfm4-dev
+      - name: Filter GCC AVX10.1 warning
+        # GCC 14.3/15 prints an unavoidable warning for -march=native on AVX10.1 hosts,
+        # breaking filecheck tests. Remove once ubuntu-latest defaults to GCC >= 16.
+        if: steps.test-cache.outputs.hit != 'true' && matrix.os == 'ubuntu-latest'
+        run: |
+          WRAPPER_DIR="${RUNNER_TEMP}/cc-wrapper"
+          mkdir -p "${WRAPPER_DIR}"
+          cat >"${WRAPPER_DIR}/cc" <<'EOF'
+          #!/bin/bash
+          err="$(mktemp)"
+          "/usr/bin/$(basename "$0")" "$@" 2>"${err}"
+          rc=$?
+          grep -v "is aliased to 512 bit since GCC14.3" "${err}" >&2
+          rm -f "${err}"
+          exit "${rc}"
+          EOF
+          chmod +x "${WRAPPER_DIR}/cc"
+          for name in c++ gcc g++; do ln -s cc "${WRAPPER_DIR}/${name}"; done
+          echo "${WRAPPER_DIR}" >>"${GITHUB_PATH}"
       - name: Install macOS Packages
         if: steps.test-cache.outputs.hit != 'true' && runner.os == 'macOs'
         run: |
