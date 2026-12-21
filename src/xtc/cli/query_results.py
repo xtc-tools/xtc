@@ -12,6 +12,7 @@ import logging
 import hashlib
 import platform
 from collections.abc import Generator, Iterable
+from packaging.version import Version
 
 from xtc.itf.graph import Graph
 from xtc.itf.search import Strategy
@@ -77,7 +78,8 @@ class ResultsDB(ABC):
 
     @classmethod
     def get_xtc_version(cls) -> str:
-        return "v" + importlib.metadata.version("xtc-tools")
+        version = Version(importlib.metadata.version("xtc-tools"))
+        return f"v{version.major}.{version.minor}.{version.micro}"
 
     @classmethod
     def get_version(cls) -> list[Any]:
