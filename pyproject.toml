@@ -12,6 +12,7 @@ dependencies = [
     'ml_dtypes',
     'numpy<2.3',
     'ordered-set',
+    'packaging',
     'py-cpuinfo',
     'tqdm',
     'typing_extensions',

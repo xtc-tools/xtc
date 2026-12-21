@@ -57,4 +57,4 @@ nodes:
       attrs: {}
     args:
     - '%3'
-ops_version: b1d3d482365150a5
+ops_version: 0.3.0

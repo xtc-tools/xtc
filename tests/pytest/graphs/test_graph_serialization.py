@@ -3,6 +3,8 @@ import tempfile
 import xtc.graphs.xtc.op as O
 from pathlib import Path
 
+from xtc.graphs.xtc import builder, graph
+
 GRAPHS_DIR = Path(__file__).parents[2] / "graphs"
 
 @pytest.mark.parametrize(
@@ -19,6 +21,44 @@ def test_graph_load(opname: str):
         gb.load(GRAPHS_DIR / f"{opname}.graph.yaml")
     graph = gb.graph
     assert graph.name == opname
+
+
+@pytest.mark.parametrize(
+    ("ops_version", "error"),
+    [
+        ("1.9.9", None),
+        ("2.9.9", None),
+        ("2.10.1", None),
+        ("2.10.2", None),
+        ("2.10.3", None),
+        ("2.11.0.dev1", "incompatible"),
+        ("3.0.0", "incompatible"),
+        ("b1d3d482365150a5", "invalid graph ops_version"),
+        (None, "must specify ops_version"),
+    ],
+)
+def test_graph_version_compatibility(
+    monkeypatch: pytest.MonkeyPatch, ops_version: str | None, error: str | None
+) -> None:
+    monkeypatch.setattr(builder, "__version__", "2.10.2")
+    graph_dict: dict[str, object] = {"inputs": [], "outputs": [], "nodes": []}
+    if ops_version is not None:
+        graph_dict["ops_version"] = ops_version
+
+    with O.graph() as gb:
+        if error is None:
+            gb.from_dict(graph_dict)
+        else:
+            with pytest.raises(ValueError, match=error):
+                gb.from_dict(graph_dict)
+
+
+@pytest.mark.parametrize("version", ["2.10.3", "2.10.3.dev116", "2.10.3+local"])
+def test_graph_dump_uses_release_version(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    monkeypatch.setattr(graph, "__version__", version)
+    assert graph.XTCGraph().to_dict()["ops_version"] == "2.10.3"
 
 
 def test_matmul_relu_to_from_dict():

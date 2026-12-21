@@ -10,7 +10,6 @@ import functools
 import operator
 import string
 import numpy as np
-import hashlib
 
 from xtc.itf.data.tensor import DataType
 from xtc.utils.math import mulall
@@ -151,12 +150,6 @@ class XTCOperator(Operator):
         op_dict: dict[str, Any] = {"name": self._name}
         op_dict["attrs"] = {k: listify(v) for k, v in self._attrs.__dict__.items()}
         return op_dict
-
-    @classmethod
-    def version_string(cls) -> str:
-        names = sorted(f"{c.__module__}.{c.__qualname__}" for c in cls.__subclasses__())
-        data = "|".join(names).encode()
-        return hashlib.sha256(data).hexdigest()[:16]
 
 
 class XTCOperTensor(XTCOperator):

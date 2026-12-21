@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
-from typing import Any
-import yaml
 from pathlib import Path
+from typing import Any
 
-from .graph import XTCGraph
-from .context import XTCGraphContext
-from .expr import XTCTensorExpr, XTCExpr
-from .operators import XTCOperator
+import yaml
+from packaging.version import InvalidVersion, Version
+
+from xtc import __version__
+
 from . import op_factory
+from .context import XTCGraphContext
+from .expr import XTCExpr, XTCTensorExpr
+from .graph import XTCGraph
 
 
 class graph_builder:
@@ -33,6 +36,25 @@ class graph_builder:
 
     @classmethod
     def from_dict(cls, graph_dict: dict[str, Any]) -> Any:
+        ops_version = graph_dict.get("ops_version")
+        if not isinstance(ops_version, str):
+            raise InvalidVersion("graph must specify ops_version as a version string")
+        try:
+            graph_version = Version(ops_version)
+        except InvalidVersion as exc:
+            raise ValueError(f"invalid graph ops_version: {ops_version!r}") from exc
+
+        current_version = Version(__version__)
+        same_major_minor = (graph_version.major, graph_version.minor) == (
+            current_version.major,
+            current_version.minor,
+        )
+        if graph_version > current_version and not same_major_minor:
+            raise ValueError(
+                f"graph ops_version {ops_version!r} is incompatible with "
+                f"XTC version {__version__!r}"
+            )
+
         def tuplify(obj: Any) -> Any:
             if isinstance(obj, dict):
                 return {k: tuplify(v) for k, v in obj.items()}
@@ -55,14 +77,8 @@ class graph_builder:
             if "name" in node:
                 args.append(node["name"])
             if not hasattr(op_factory, expr["op"]["name"]):
-                version_mismatch = (
-                    "version mismatch detected, "
-                    if XTCOperator.version_string() != graph_dict["ops_version"]
-                    else ""
-                )
                 raise ValueError(
-                    version_mismatch
-                    + f"serialized op {expr['op']['name']} is not implemented."
+                    f"serialized op {expr['op']['name']} is not implemented."
                 )
             op_func = getattr(op_factory, expr["op"]["name"])
             expr_uid_map[node["uid"]] = op_func(*args, **tuplify(expr["op"]["attrs"]))

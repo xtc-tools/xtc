@@ -7,13 +7,15 @@ from collections.abc import Sequence, Mapping
 from typing import TypeAlias, cast, Any
 from pathlib import Path
 
+from packaging.version import Version
+
+from xtc import __version__
 from xtc.itf.graph import Graph
 from xtc.itf.data import TensorType, Tensor
 
 from .node import XTCNode
 from .utils import XTCGraphUtils
 from .data import XTCTensor, XTCTensorType
-from .operators import XTCOperator
 from yaml import dump as yaml_dump, safe_dump
 
 __all__ = [
@@ -175,7 +177,8 @@ class XTCGraph(Graph):
         graph_dict["inputs"] = [i.to_dict() for i in self._inputs]
         graph_dict["outputs"] = [{"uid": o.to_dict()["uid"]} for o in self._outputs]
         graph_dict["nodes"] = [n.to_dict() for n in self._nodes]
-        graph_dict["ops_version"] = XTCOperator.version_string()
+        version = Version(__version__)
+        graph_dict["ops_version"] = f"{version.major}.{version.minor}.{version.micro}"
         uid_map = self._get_topological_ids()
 
         def compact_uids(obj: Any) -> Any:
