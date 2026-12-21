@@ -9,7 +9,7 @@ from typing import Any, Type, TypeAlias, cast
 
 from .MlirBackend import ELT_TYPES, ELT_SIZES
 
-from xdsl.dialects import linalg, arith, builtin, memref, tensor, scf
+from xdsl.dialects import arith, builtin, memref, tensor, scf
 from xdsl.dialects.builtin import (
     MemRefType,
     TensorType,
@@ -18,6 +18,8 @@ from xdsl.dialects.builtin import (
     StringAttr,
     AffineMapAttr,
 )
+from xdsl.dialects.linalg import ops as linalg
+from xdsl.dialects.linalg.abstract_ops import ConvOperation
 from xdsl.ir import Block, BlockArgument, Region
 from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineMap
 from xdsl.irdl import irdl_op_definition
@@ -424,7 +426,7 @@ class MlirOperatorMatmul(MlirOperator):
 
 
 @irdl_op_definition
-class Conv2DNhwcHwFcOp(linalg.ConvOperation):
+class Conv2DNhwcHwFcOp(ConvOperation):
     """
     Performs 2-D convolution with inputs (N, H, W, C) (R, S, C F)
 
