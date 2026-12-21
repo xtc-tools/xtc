@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2024-2026 The XTC Project Authors
+
+set -euo pipefail
+{ "/usr/bin/$(basename "$0")" "$@" 2>&1 >&3 | { grep --line-buffered -v -e 'is aliased to 512 bit since GCC14.3' || true; }; } 3>&1 >&2
