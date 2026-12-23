@@ -71,11 +71,12 @@ def main():
         type=str,
         help="input graph serialized as a YAML file",
     )
-    parser.add_argument(
-        "--node",
-        type=str,
-        default=defaults.node,
-        help="graph node to schedule",
+    schedule_root = parser.add_mutually_exclusive_group()
+    schedule_root.add_argument("--node", help="graph node to schedule by name")
+    schedule_root.add_argument(
+        "--node-op",
+        help="schedule the unique node of this operation in --graph-file "
+        "(e.g. conv2d or matmul)",
     )
     parser.add_argument(
         "--op-name",
@@ -333,6 +334,8 @@ def main():
     )
     args = parser.parse_args()
 
+    if args.node_op is not None and args.graph_file is None:
+        parser.error("--node-op requires --graph-file")
     if args.resume and args.append:
         parser.error("--resume and --append cannot be used together")
 

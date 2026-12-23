@@ -10,8 +10,29 @@ Explore a specific node of a serialized multi-node graph:
 
     loop-explore --trials 1 --graph-file tests/graphs/resnet18_12_pad_conv_relu.graph.yaml --node conv
 
+To select by operation instead of node name, use `--node-op` with `--graph-file`:
+
+```sh
+loop-explore --trials 1 --graph-file tests/graphs/resnet18_12_pad_conv_relu.graph.yaml --node-op conv2d
+```
+
+Operation names such as `conv2d` and `matmul` match exactly. The graph must
+contain exactly one node of that operation type. If it
+contains more, use `--node` to choose by name. `--node` and `--node-op` are
+mutually exclusive. Both produce the same DB key if they select the same node.
+
 The selected node also determines the operation dimensions used to build the
-search space.
+search space. To save and query schedules for that node:
+
+```sh
+loop-explore --trials 1 --graph-file tests/graphs/resnet18_12_pad_conv_relu.graph.yaml --node conv --db-file results.jsonl
+loop-results --graph tests/graphs/resnet18_12_pad_conv_relu.graph.yaml --node conv --db-file results.jsonl
+```
+
+The v0.4 results database keys each schedule by the graph and its operator
+options (`{"root": "conv"}` here, or `{}` when `--node` is omitted). A query
+without `--node` only matches default-target results. Older database rows are
+not reused.
 
 Use exploration script, for instance on input data generated on some tvm search (3D tiling + permutations), 2054 points here:
 
@@ -50,6 +71,8 @@ Resume interrupted exploration while keeping reproducibility metadata:
 
 Each run also writes `results.random.csv.meta.json` with the command arguments,
 Python/runtime information, and git commit hash to simplify result provenance.
+When resuming or appending to an existing CSV, keep its manifest and select
+the same node as the original run.
 
 Test a single tiling:
 

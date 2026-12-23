@@ -4,7 +4,7 @@
 #
 from abc import ABC, abstractmethod
 from typing_extensions import override
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 import json
 import csv
@@ -69,10 +69,10 @@ class DBCallback(ResultCallBack):
         self._strategy = ResultsDB.get_strategy(strategy)
         self._backend_kwargs = backend_kwargs if backend_kwargs is not None else {}
 
-    def set_graph(self, graph: Graph):
-        # assert len(graph.nodes) == 1, f"Only support recording of single node graph"
-        # self._operator = ["xtc.operator", *signature]
-        self._operator = ResultsDB.get_operator(graph)
+    def set_graph(
+        self, graph: Graph, *, operator_options: Mapping[str, Any] | None = None
+    ) -> None:
+        self._operator = ResultsDB.get_operator(graph, options=operator_options)
 
     def _write_result(self, result: Sequence) -> None:
         x, code, time, backend = result
