@@ -542,8 +542,8 @@ class MlirProgramInsertTransformPass:
                 first.name,
             )
         if derived is not None:
-            # vectorization is done once the whole chain is fused
-            unvectorized = MlirNodeSchedule(
+            # Defer vectorization and unrolling until the whole chain is fused.
+            loop_schedule = MlirNodeSchedule(
                 **{
                     **vars(derived),
                     "permutation": {
@@ -554,10 +554,11 @@ class MlirProgramInsertTransformPass:
                         ]
                     },
                     "vectorization": [],
+                    "unrolling": {},
                 }
             )
             cons_state = self._generate_node_scheduling(
-                unvectorized, DEFAULT_ROOT, tiled_first, None
+                loop_schedule, DEFAULT_ROOT, tiled_first, None
             )
             fuse_loops.update(cons_state.all_loops)
         # the next consumers are fused in the first consumer loops
@@ -576,6 +577,12 @@ class MlirProgramInsertTransformPass:
             transform.AnnotateOp(loop, loop_dim)
         for loop_dim in fuse_loop_dims:
             sched_state.all_loops[loop_dim] = fuse_loops[loop_dim]
+        if derived is not None and derived.unrolling:
+            self._unroll(
+                derived.permutation[DEFAULT_ROOT],
+                MlirNodeSchedule(**vars(derived)),
+                SchedulingState(fuse_loops, tiled_first, None),
+            )
 
     def _fuse_producers_into_loop(
         self,

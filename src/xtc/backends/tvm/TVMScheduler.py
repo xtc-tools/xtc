@@ -19,10 +19,12 @@ import xtc.itf as itf
 from xtc.itf.graph import Graph
 from xtc.itf.schd.scheduler import DEFAULT_ROOT
 from xtc.schedules.consumer_fusion import (
+    FusedConsumer,
     XTCGraphConsumerView,
     consumer_chain,
     consumer_schedule,
 )
+from xtc.schedules.loop_names import make_loop_name, rooted_name
 from xtc.schedules.loop_nest import LoopNest, LoopNestNode
 from xtc.schedules.loop_nest_analysis import (
     LoopNestAnalysis,
@@ -81,6 +83,8 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         self._graph = graph
         self._chained_consumers: list[str] = []
         self._consumer_schedule: PlainNodeSchedule | None = None
+        self._write_back_consumers: list[str] = []
+        self._write_back_schedules: dict[str, PlainNodeSchedule] = {}
         self._obj_var = obj_var
         self._sch_var = sch_var
         self._outf = outf
@@ -109,13 +113,28 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         *,
         inside_parallel: bool = False,
         cast_mode: bool = False,
-        consumer_loops: list[str] | None = None,
+        replicated_loops: list[str] | None = None,
     ) -> None:
         sch = self._sch_var
-        if consumer_loops is not None:
-            # Ignore enclosing producer loops and unit consumer dims that
-            # have no copied loop below the fusion point.
-            self._line(f"*_, {', '.join(consumer_loops)}, = {sch}.get_loops({block})")
+        unit_loops: list[str] = []
+        if replicated_loops is not None:
+            # Leave enclosing producer loops and leading unit dims alone. Bind
+            # later unit dims so TVM's partial reorder cannot leave them between
+            # copied loops or inside the innermost copied loop.
+            physical_loops = list(replicated_loops)
+            used_names = set(scope.chain)
+            first_copied = next(i for i, var in enumerate(physical_loops) if var != "_")
+            for i in range(first_copied + 1, len(physical_loops)):
+                if physical_loops[i] != "_":
+                    continue
+                var = f"__unit_{i}"
+                while var in used_names:
+                    var += "_"
+                used_names.add(var)
+                physical_loops[i] = var
+                unit_loops.append(var)
+            scope.chain = [var for var in physical_loops if var != "_"]
+            self._line(f"*_, {', '.join(physical_loops)}, = {sch}.get_loops({block})")
         elif node.is_root and scope.chain:
             # Keep the conventional root spelling; tuple unpacking validates
             # its exact arity just as the explicit child-chain check does.
@@ -127,7 +146,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         packs = {} if cast_mode else node.pack_at
         buffers = {} if cast_mode else node.buffer_at
         producers = {} if cast_mode else node.fuse_producer_at
-        consumers = {} if cast_mode else node.fuse_consumer_at
+        consumers = (
+            {} if cast_mode or self._write_back_consumers else node.fuse_consumer_at
+        )
         has_cast_stage = bool(consumers) and self._op.operator.has_cast_stage()
         if consumers:
             if has_cast_stage:
@@ -320,7 +341,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         fixed = [var for var in scope.chain if var not in scope.available]
         scope.chain = fixed + reorder
         if reorder:
-            self._line(f"{sch}.reorder({', '.join(reorder)})")
+            self._line(f"{sch}.reorder({', '.join(unit_loops + reorder)})")
 
         def resolve(name: str) -> str:
             var = aliases[name]
@@ -337,7 +358,21 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
                         f"{sch}.bind({resolve(axis)}, '{binding}.{_GPU_DIM[i]}')"
                     )
         for axis in buffers:
-            self._line(f"{sch}.reverse_compute_at(O_W0, {resolve(axis)})")
+            loop = resolve(axis)
+            derived = self._write_back_schedules.get(make_loop_name(path, axis))
+            if derived is None:
+                self._line(f"{sch}.reverse_compute_at(O_W0, {loop})")
+                continue
+            self._line(
+                f"{sch}.reverse_compute_at(O_W0, {loop}, preserve_unit_loops=True)"
+            )
+            enclosing = set(scope.chain[: scope.chain.index(loop) + 1])
+            self._dump_replicated_schedule(
+                "O_W0",
+                derived,
+                inside_parallel=inside_parallel
+                or any(resolve(axis) in enclosing for axis in node.parallelize),
+            )
         for axis, entries in packs.items():
             loop = resolve(axis)
             pipeline_async = False
@@ -362,8 +397,10 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             loop = resolve(axis)
             if has_cast_stage:
                 self._line(f"{sch}.reverse_compute_at(O_cast, {loop})")
-            unit_loops = ", preserve_unit_loops=True" if self._consumer_schedule else ""
-            self._line(f"{sch}.reverse_compute_at(O_F0, {loop}{unit_loops})")
+            preserve_units = (
+                ", preserve_unit_loops=True" if self._consumer_schedule else ""
+            )
+            self._line(f"{sch}.reverse_compute_at(O_F0, {loop}{preserve_units})")
             if self._consumer_schedule is None:
                 for idx in range(1, len(self._chained_consumers) + 1):
                     self._line(f"{sch}.reverse_compute_at(O_F{idx}, {loop})")
@@ -566,8 +603,14 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
     ) -> None:
         if self._graph is None or not root.fuse_consumer_at:
             return
-        chain = consumer_chain(XTCGraphConsumerView(self._graph), self._op.name)
+        view = XTCGraphConsumerView(self._graph)
+        chain = consumer_chain(view, self._op.name)
         if not chain:
+            return
+        if self._can_inline_write_back_consumers(root, view, chain):
+            axis = next(iter(root.fuse_consumer_at))
+            selected = chain if root.fuse_consumer_at[axis] else chain[:1]
+            self._write_back_consumers = [consumer.name for consumer in selected]
             return
         if any(root.fuse_consumer_at.values()):
             self._chained_consumers = [consumer.name for consumer in chain[1:]]
@@ -576,10 +619,75 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             plain, chain[0], fuse_axis, chain[0].name, chain[0].name
         )
 
-    def _dump_consumer_schedule(self) -> None:
-        derived = self._consumer_schedule
-        if derived is None:
-            return
+    def _can_inline_write_back_consumers(
+        self,
+        root: LoopNestNode,
+        view: XTCGraphConsumerView,
+        chain: list[FusedConsumer],
+    ) -> bool:
+        if (
+            len(root.buffer_at) != 1
+            or root.buffer_at.keys() != root.fuse_consumer_at.keys()
+            or root.children
+            or root.external_at
+            or self._op.operator.has_cast_stage()
+            or not chain[0].aligned
+        ):
+            return False
+        assert self._graph is not None
+        axis = next(iter(root.buffer_at))
+        selected = chain if root.fuse_consumer_at[axis] else chain[:1]
+        nodes = {node.name: node for node in self._graph.nodes.values()}
+        graph_inputs = set(self._graph.inputs)
+        producer = self._op.name
+        for consumer in selected:
+            uses = view.uses(producer)
+            if len(uses) != 1 or uses[0][0] != consumer.name:
+                return False
+            # TVM reverse_compute_inline requires a single producer block.
+            # Graph inputs (including weights/biases) introduce no such block.
+            input_idx = uses[0][1]
+            if any(
+                value not in graph_inputs
+                for idx, value in enumerate(nodes[consumer.name].inputs)
+                if idx != input_idx
+            ):
+                return False
+            producer = consumer.name
+        return True
+
+    def _init_write_back_schedules(self, plain: PlainNodeSchedule) -> None:
+        # cache_write creates an identity copy in output tensor dimension order.
+        spatial = set(self._op.operator.dims("P"))
+        output_dims = [
+            index
+            for index, dim in enumerate(self._op.operator.dims())
+            if dim in spatial
+        ]
+        name = "write_back"
+        write_back = FusedConsumer(
+            name, aligned=True, dim_map={dim: i for i, dim in enumerate(output_dims)}
+        )
+        for axis in plain.write_buffers:
+            derived = consumer_schedule(plain, write_back, axis, name, name)
+            if derived is None:
+                continue
+            # TVM already emits the copy in tensor order with no annotations.
+            # Avoid retaining unit loops or reordering for that case.
+            order = derived.permutation[DEFAULT_ROOT]
+            tensor_order = [make_loop_name(DEFAULT_ROOT, dim) for dim in derived.dims]
+            if (
+                order == [loop for loop in tensor_order if loop in order]
+                and not derived.vectorization
+                and not any(derived.unrolling.values())
+                and not derived.parallelization
+            ):
+                continue
+            self._write_back_schedules[rooted_name(axis, plain.node_name)] = derived
+
+    def _dump_replicated_schedule(
+        self, block: str, derived: PlainNodeSchedule, *, inside_parallel: bool = False
+    ) -> None:
         nest = LoopNestBuilder.from_plain_node_schedule(derived)
         root = nest.root_node
         assert root is not None
@@ -591,21 +699,34 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         analysis = analyze_loop_nest(nest)
         root = nest.root_node
         assert root is not None
-        sch = self._sch_var
-        # Partitioning the producer rebuilds the schedule. Reacquire blocks by
-        # name instead of reusing the handles used to place the consumers.
-        for idx, name in enumerate([derived.node_name, *self._chained_consumers]):
-            self._line(f'O_F{idx} = {sch}.get_sblock("{name}")')
         dims = nest.abstract_dims
         base = dict(zip(dims, dims))
         self._dump_schedule_node(
-            "O_F0",
+            block,
             root,
             root.root,
             _LoopScope(list(dims), list(dims), base, dict(base)),
             analysis,
-            consumer_loops=physical_dims,
+            inside_parallel=inside_parallel,
+            replicated_loops=physical_dims,
         )
+
+    def _dump_consumer_schedule(self) -> None:
+        sch = self._sch_var
+        if self._write_back_consumers:
+            # Each inline keeps the write-back block and redirects its store to
+            # the consumer output, making it the next consumer's producer.
+            for name in self._write_back_consumers:
+                self._line(f"{sch}.reverse_compute_inline({name!r})")
+            return
+        derived = self._consumer_schedule
+        if derived is None:
+            return
+        # Partitioning the producer rebuilds the schedule. Reacquire blocks by
+        # name instead of reusing the handles used to place the consumers.
+        for idx, name in enumerate([derived.node_name, *self._chained_consumers]):
+            self._line(f'O_F{idx} = {sch}.get_sblock("{name}")')
+        self._dump_replicated_schedule("O_F0", derived)
         for idx in range(1, len(self._chained_consumers) + 1):
             self._line(f"{sch}.reverse_compute_inline(O_F{idx})")
 
@@ -619,7 +740,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         analysis = analyze_loop_nest(sched)
         if sched.root_node is None:
             return
-        self._init_fused_consumers(sched.root_node, scheduler._get_plain_schedule())
+        plain = scheduler._get_plain_schedule()
+        self._init_fused_consumers(sched.root_node, plain)
+        self._init_write_back_schedules(plain)
         self._line(f'O = {self._sch_var}.get_sblock("{self._op.name}")')
         dims = sched.abstract_dims
         base = dict(zip(dims, dims))

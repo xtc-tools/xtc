@@ -77,9 +77,16 @@ print(f"CODE: {res}")
 # CHECK-NEXT:  j, j1, j2, __v_j2, = sch.split(j, factors=[None, 2, 3, 16])
 # CHECK-NEXT:  k, k1, = sch.split(k, factors=[None, 16])
 # CHECK-NEXT:  sch.reorder(i, j, k, i1, j1, k1, i2, __u_i2, j2, __v_j2)
-# CHECK-NEXT:  sch.reverse_compute_at(O_W0, j)
+# CHECK-NEXT:  sch.reverse_compute_at(O_W0, j, preserve_unit_loops=True)
+# CHECK-NEXT:  *_, write_back_i1, write_back_j1, = sch.get_loops(O_W0)
+# CHECK-NEXT:  write_back_i1, write_back_i2, __u_write_back_i2, = sch.split(write_back_i1, factors=[None, 2, 2])
+# CHECK-NEXT:  write_back_j1, write_back_j2, __v_write_back_j2, = sch.split(write_back_j1, factors=[None, 3, 16])
+# CHECK-NEXT:  sch.reorder(write_back_i1, write_back_j1, write_back_i2, __u_write_back_i2, write_back_j2, __v_write_back_j2)
+# CHECK-NEXT:  sch.unroll(__u_write_back_i2)
+# CHECK-NEXT:  sch.unroll(write_back_j2)
+# CHECK-NEXT:  sch.vectorize(__v_write_back_j2)
 # CHECK-NEXT:  sch.compute_at(I_R1, k)
-# CHECK-NEXT:  sch.storage_align(I_R1, 0,  axis=-2, factor=1024, offset=16)
+# CHECK-NEXT:  sch.storage_align(I_R1, 0, axis=-2, factor=1024, offset=16)
 # CHECK-NEXT:  sch.unroll(__u_i2)
 # CHECK-NEXT:  sch.unroll(j2)
 # CHECK-NEXT:  sch.vectorize(__v_j2)
@@ -130,11 +137,14 @@ print(f"CODE: {res}")
 # CHECK-NEXT:                                      T.reads(C_global[v_i, v_j], _0[v_i, v_k], _1_global[v_k, v_j])
 # CHECK-NEXT:                                      T.writes(C_global[v_i, v_j])
 # CHECK-NEXT:                                      C_global[v_i, v_j] = C_global[v_i, v_j] + _0[v_i, v_k] * _1_global[v_k, v_j]
-# CHECK-NEXT:              for ax0, ax1 in T.grid(8, 96):
-# CHECK-NEXT:                  with T.sblock("C_global"):
-# CHECK-NEXT:                      v0 = T.axis.spatial(64, i_0_j_0_fused // 2 * 8 + ax0)
-# CHECK-NEXT:                      v1 = T.axis.spatial(192, i_0_j_0_fused % 2 * 96 + ax1)
-# CHECK-NEXT:                      T.reads(C_global[v0, v1])
-# CHECK-NEXT:                      T.writes(C[v0, v1])
-# CHECK-NEXT:                      C[v0, v1] = C_global[v0, v1]
+# CHECK-NEXT:              for ax0_0, ax1_0, ax0_1 in T.grid(2, 2, 2):
+# CHECK-NEXT:                  for ax0_2 in T.unroll(2):
+# CHECK-NEXT:                      for ax1_1 in T.unroll(3):
+# CHECK-NEXT:                          for ax1_2 in T.vectorized(16):
+# CHECK-NEXT:                              with T.sblock("C_global"):
+# CHECK-NEXT:                                  v0 = T.axis.spatial(64, i_0_j_0_fused // 2 * 8 + ax0_0 * 4 + ax0_1 * 2 + ax0_2)
+# CHECK-NEXT:                                  v1 = T.axis.spatial(192, i_0_j_0_fused % 2 * 96 + ax1_0 * 48 + ax1_1 * 16 + ax1_2)
+# CHECK-NEXT:                                  T.reads(C_global[v0, v1])
+# CHECK-NEXT:                                  T.writes(C[v0, v1])
+# CHECK-NEXT:                                  C[v0, v1] = C_global[v0, v1]
 # CHECK-NEXT:  CODE: 0

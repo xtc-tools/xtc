@@ -150,7 +150,8 @@ def consumer_schedule(
     the dims mapped to the consumer. Each consumer loop is named after the
     producer loop it replicates, prefixed by the consumer name. For each dim,
     the first loop below fuse_axis is the consumer base loop, the next ones
-    are its tiles.
+    are its tiles. The replicated loops inherit vectorization, parallelization,
+    and unroll factors.
 
     Args:
         producer: the producer schedule
@@ -205,7 +206,11 @@ def consumer_schedule(
         permutation={DEFAULT_ROOT: list(renamed.values())},
         vectorization=copy_loops(producer.vectorization),
         parallelization=copy_loops(producer.parallelization),
-        unrolling={},
+        unrolling={
+            renamed[loop]: factor
+            for loop, factor in producer.unrolling.items()
+            if loop in renamed
+        },
         packed_buffers={},
         write_buffers={},
         memory_mesh={},
