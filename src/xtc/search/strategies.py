@@ -84,6 +84,7 @@ class BaseStrategy(Strategy):
         self._max_parallelize = max_parallelize
         self._vectorize = self._vec_size > 1
         self._unroll = self._max_unroll != 0
+        self._fuse_consumer_chain = kwargs.get("fuse_consumer_chain", True)
         # TODO: should go into some machine description
         self._arch_vreg_num = kwargs.get("vreg_num", 32)
         self._arch_l1_size = kwargs.get("l1_size", 32 * 1024)
@@ -702,7 +703,7 @@ class BaseStrategyPRTScheme(BaseStrategy):
         for axis in fuse_prods:
             sch.fuse_producer_at(axis, 0)
         for axis in fuse_consumers:
-            sch.fuse_consumer_at(axis)
+            sch.fuse_consumer_at(axis, chain=self._fuse_consumer_chain)
 
     def _check_divisibility_from_tiles(self, tiles: dict[str, int]) -> bool:
         divisible = all(
