@@ -64,6 +64,47 @@ def test_binary_elementwise_dims(op_name, shape_a, shape_b, out_shape, dims):
     assert op.operator.outputs_dims() == (out_shape,)
 
 
+@requires_tvm
+@pytest.mark.parametrize(("fuse_axis", "chain"), (("j", False), ("i", True)))
+def test_write_back_consumer_fusion(
+    fuse_axis: str, chain: bool, tmp_path: Path
+) -> None:
+    import xtc.graphs.xtc.op as O
+    from xtc.backends.tvm import TVMBackend
+
+    a = O.tensor((8, 8), "float32", name="A")
+    b = O.tensor((8, 16), "float32", name="B")
+    bias = O.tensor((16,), "float32", name="bias")
+    with O.graph(name="matmul_epilogue") as gb:
+        matmul = O.matmul(a, b, name="matmul")
+        add = O.add(matmul, bias, name="add")
+        O.relu(add, name="relu")
+
+    impl = TVMBackend(gb.graph)
+    sch = impl.get_scheduler(default_node="matmul")
+    sch.tile("j", {"j1": 8})
+    sch.interchange(["i", "j", "k", "j1"])
+    sch.vectorize(["j1"])
+    sch.buffer_at("j")
+    sch.fuse_consumer_at(fuse_axis, chain=chain)
+    schedule = sch.schedule()
+    trace = str(schedule)
+    if chain:
+        # Distinct placement loops retain the original two-nest path.
+        assert "reverse_compute_at(O_F0, i, preserve_unit_loops=True)" in trace
+        assert "reverse_compute_inline(O_F1)" in trace
+        assert "reverse_compute_inline('add')" not in trace
+    else:
+        assert "reverse_compute_at(O_F0" not in trace
+        assert "reverse_compute_inline('add')" in trace
+        assert trace.count("reverse_compute_inline(") == 1
+    compiler = impl.get_compiler(
+        shared_lib=True, dump_file=str(tmp_path / "matmul_epilogue")
+    )
+    module = compiler.compile(schedule)
+    assert module.get_executor(validate=True).execute() == 0
+
+
 def sched_nop(sch):
     # Expected in TVM schedule
     print(sch)
@@ -115,8 +156,8 @@ def sched_tile3wc(sch):
     # Expected in TVM schedule
     return [
         "reorder(i, j, i1, j1, k, i2, j2, k1, i3, j3)",
-        "reverse_compute_at(O_W0, j)",
-        "reverse_compute_at(O_W0, j1)",
+        "reverse_compute_at(O_W0, j, preserve_unit_loops=True)",
+        "reverse_compute_at(O_W0, j1, preserve_unit_loops=True)",
     ]
 
 

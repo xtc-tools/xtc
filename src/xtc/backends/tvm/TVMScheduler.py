@@ -83,6 +83,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         self._graph = graph
         self._chained_consumers: list[str] = []
         self._consumer_schedule: PlainNodeSchedule | None = None
+        self._write_back_consumers: list[str] = []
         self._write_back_schedules: dict[str, PlainNodeSchedule] = {}
         self._obj_var = obj_var
         self._sch_var = sch_var
@@ -126,8 +127,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
             for i in range(first_copied + 1, len(physical_loops)):
                 if physical_loops[i] != "_":
                     continue
-                prefix = "consumer" if block == "O_F0" else "write_back"
-                var = f"__{prefix}_unit_{i}"
+                var = f"__unit_{i}"
                 while var in used_names:
                     var += "_"
                 used_names.add(var)
@@ -146,7 +146,9 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         packs = {} if cast_mode else node.pack_at
         buffers = {} if cast_mode else node.buffer_at
         producers = {} if cast_mode else node.fuse_producer_at
-        consumers = {} if cast_mode else node.fuse_consumer_at
+        consumers = (
+            {} if cast_mode or self._write_back_consumers else node.fuse_consumer_at
+        )
         has_cast_stage = bool(consumers) and self._op.operator.has_cast_stage()
         if consumers:
             if has_cast_stage:
@@ -601,8 +603,14 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
     ) -> None:
         if self._graph is None or not root.fuse_consumer_at:
             return
-        chain = consumer_chain(XTCGraphConsumerView(self._graph), self._op.name)
+        view = XTCGraphConsumerView(self._graph)
+        chain = consumer_chain(view, self._op.name)
         if not chain:
+            return
+        if self._can_inline_write_back_consumers(root, view, chain):
+            axis = next(iter(root.fuse_consumer_at))
+            selected = chain if root.fuse_consumer_at[axis] else chain[:1]
+            self._write_back_consumers = [consumer.name for consumer in selected]
             return
         if any(root.fuse_consumer_at.values()):
             self._chained_consumers = [consumer.name for consumer in chain[1:]]
@@ -610,6 +618,43 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         self._consumer_schedule = consumer_schedule(
             plain, chain[0], fuse_axis, chain[0].name, chain[0].name
         )
+
+    def _can_inline_write_back_consumers(
+        self,
+        root: LoopNestNode,
+        view: XTCGraphConsumerView,
+        chain: list[FusedConsumer],
+    ) -> bool:
+        if (
+            len(root.buffer_at) != 1
+            or root.buffer_at.keys() != root.fuse_consumer_at.keys()
+            or root.children
+            or root.external_at
+            or self._op.operator.has_cast_stage()
+            or not chain[0].aligned
+        ):
+            return False
+        assert self._graph is not None
+        axis = next(iter(root.buffer_at))
+        selected = chain if root.fuse_consumer_at[axis] else chain[:1]
+        nodes = {node.name: node for node in self._graph.nodes.values()}
+        graph_inputs = set(self._graph.inputs)
+        producer = self._op.name
+        for consumer in selected:
+            uses = view.uses(producer)
+            if len(uses) != 1 or uses[0][0] != consumer.name:
+                return False
+            # TVM reverse_compute_inline requires a single producer block.
+            # Graph inputs (including weights/biases) introduce no such block.
+            input_idx = uses[0][1]
+            if any(
+                value not in graph_inputs
+                for idx, value in enumerate(nodes[consumer.name].inputs)
+                if idx != input_idx
+            ):
+                return False
+            producer = consumer.name
+        return True
 
     def _init_write_back_schedules(self, plain: PlainNodeSchedule) -> None:
         # cache_write creates an identity copy in output tensor dimension order.
@@ -667,10 +712,16 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         )
 
     def _dump_consumer_schedule(self) -> None:
+        sch = self._sch_var
+        if self._write_back_consumers:
+            # Each inline keeps the write-back block and redirects its store to
+            # the consumer output, making it the next consumer's producer.
+            for name in self._write_back_consumers:
+                self._line(f"{sch}.reverse_compute_inline({name!r})")
+            return
         derived = self._consumer_schedule
         if derived is None:
             return
-        sch = self._sch_var
         # Partitioning the producer rebuilds the schedule. Reacquire blocks by
         # name instead of reusing the handles used to place the consumers.
         for idx, name in enumerate([derived.node_name, *self._chained_consumers]):
