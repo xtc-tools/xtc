@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2024-2026 The XTC Project Authors
 #
+from dataclasses import replace
+
 import xtc.graphs.xtc.op as O
 from xtc.itf.graph import Graph
 from xtc.schedules.consumer_fusion import (
@@ -101,6 +103,20 @@ def test_consumer_schedule_replicates_loops_below_fuse_axis():
     assert schedule.dims == ["add_i1", "add_j1"]
     assert schedule.permutation == {".": ["./add_i1", "./add_j1", "./add_j2"]}
     assert schedule.tiles == {"./add_i1": {}, "./add_j1": {"./add_j2": 4}}
+    assert schedule.vectorization == ["./add_j2"]
+
+
+def test_consumer_schedule_inherits_unroll_factors():
+    producer = replace(
+        matmul_schedule(["i", "j", "k", "i1", "j1", "j2"], "j"),
+        unrolling={"./i": 1, "./j": 1, "./k": 4, "./i1": 2, "./j1": 3},
+    )
+
+    schedule = consumer_schedule(producer, ADD, "./j", "add", "add")
+
+    assert schedule is not None
+    # Skip loops enclosing the consumer, the fusion point, and the reduction.
+    assert schedule.unrolling == {"./add_i1": 2, "./add_j1": 3}
     assert schedule.vectorization == ["./add_j2"]
 
 

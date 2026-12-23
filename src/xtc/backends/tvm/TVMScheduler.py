@@ -112,10 +112,25 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         consumer_loops: list[str] | None = None,
     ) -> None:
         sch = self._sch_var
+        consumer_unit_loops: list[str] = []
         if consumer_loops is not None:
-            # Ignore enclosing producer loops and unit consumer dims that
-            # have no copied loop below the fusion point.
-            self._line(f"*_, {', '.join(consumer_loops)}, = {sch}.get_loops({block})")
+            # Leave enclosing producer loops and leading unit dims alone. Bind
+            # later unit dims so TVM's partial reorder cannot leave them between
+            # copied loops or inside the innermost copied loop.
+            physical_loops = list(consumer_loops)
+            used_names = set(scope.chain)
+            first_copied = next(i for i, var in enumerate(physical_loops) if var != "_")
+            for i in range(first_copied + 1, len(physical_loops)):
+                if physical_loops[i] != "_":
+                    continue
+                var = f"__consumer_unit_{i}"
+                while var in used_names:
+                    var += "_"
+                used_names.add(var)
+                physical_loops[i] = var
+                consumer_unit_loops.append(var)
+            scope.chain = [var for var in physical_loops if var != "_"]
+            self._line(f"*_, {', '.join(physical_loops)}, = {sch}.get_loops({block})")
         elif node.is_root and scope.chain:
             # Keep the conventional root spelling; tuple unpacking validates
             # its exact arity just as the explicit child-chain check does.
@@ -320,7 +335,7 @@ class TVMScheduleEmitterTIR(TVMScheduleEmitter):
         fixed = [var for var in scope.chain if var not in scope.available]
         scope.chain = fixed + reorder
         if reorder:
-            self._line(f"{sch}.reorder({', '.join(reorder)})")
+            self._line(f"{sch}.reorder({', '.join(consumer_unit_loops + reorder)})")
 
         def resolve(name: str) -> str:
             var = aliases[name]
