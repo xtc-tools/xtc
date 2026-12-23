@@ -38,6 +38,7 @@ from xtc.itf.graph import Graph
 from xtc.itf.comp import Module
 from xtc.itf.search import Strategy, Sample
 
+from xtc.cli.query_results import validate_schedule_root
 from xtc.graphs.xtc.graph import XTCGraph
 
 from xtc.search.strategies import Strategies
@@ -73,6 +74,7 @@ class ExplorationConfig:
     operator: str | None = "matmul"
     graph_file: str | None = None
     node: str | None = None
+    node_op: str | None = field(default=None, kw_only=True)
     op_name: str | None = None
     func_name: str | None = None
     strategy: str = "tile_oo"
@@ -123,6 +125,11 @@ class ExplorationConfig:
     backend_kwargs: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self):
+        if self.node_op is not None:
+            if self.node is not None:
+                raise ValueError("node and node_op are mutually exclusive")
+            if self.graph_file is None:
+                raise ValueError("node_op requires a graph_file")
         if self.graph_file is not None:
             self.operator = None
             self.func_name = None
@@ -728,8 +735,28 @@ class Exploration:
         args: NS | ExplorationConfig | None = None,
     ) -> None:
         args = cast(NS, self.config if args is None else args)
+        if args.output is None:
+            return
         output_path = Path(args.output)
         metadata_path = Path(f"{args.output}.meta.json")
+        if (
+            (args.resume or args.append)
+            and output_path.is_file()
+            and output_path.stat().st_size
+        ):
+            try:
+                previous_root = json.loads(metadata_path.read_text(encoding="utf-8"))[
+                    "args"
+                ].get("node")
+            except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+                raise ValueError(
+                    f"cannot verify the schedule root in {metadata_path}"
+                ) from exc
+            if previous_root != args.node:
+                raise ValueError(
+                    f"schedule root {args.node!r} does not match the previous run's "
+                    f"root {previous_root!r} in {metadata_path}; use a new output file"
+                )
         payload = {
             "generatedAt": datetime.now(timezone.utc).isoformat(),
             "output": str(output_path),
@@ -779,7 +806,9 @@ class Exploration:
                 self.get_strategy_name(args.strategy),
                 args.backend_kwargs,
             )
-            args.db_callback.set_graph(graph)
+            args.db_callback.set_graph(
+                graph, operator_options={} if args.node is None else {"root": args.node}
+            )
             callbacks.append(args.db_callback)
         return callbacks
 
@@ -837,6 +866,19 @@ class Exploration:
             return SearchProgressMO
         assert False, f"unknown progress class: {cls}"
 
+    @staticmethod
+    def _find_node_by_operation(graph: Graph, node_op: str) -> str:
+        matches = [
+            node.name for node in graph.nodes.values() if node.operator.name == node_op
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"--node-op {node_op!r} requires exactly one matching node; "
+                f"found {len(matches)} ({', '.join(matches) or 'no matches'}). "
+                "Use --node to select a node by name."
+            )
+        return matches[0]
+
     def optimize(self):
         args = self.config
         self.initialize_context()
@@ -851,6 +893,20 @@ class Exploration:
         else:
             assert args.graph_file is not None
             graph = self.xtc_load_graph(args.graph_file)
+        # Resolve the selector once so scheduling, DB keys and the run manifest
+        # all use the same node name as an explicit --node selection.
+        original_node = args.node
+        try:
+            if args.node_op is not None:
+                args.node = self._find_node_by_operation(graph, args.node_op)
+            if args.node is not None:
+                validate_schedule_root(graph, args.node)
+            return self._optimize_graph(graph)
+        finally:
+            args.node = original_node
+
+    def _optimize_graph(self, graph: Graph) -> list[Sequence]:
+        args = self.config
         strategy = self.get_strategy(graph, args)
         self.write_run_manifest(strategy, args)
         if args.save_temps:

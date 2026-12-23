@@ -11,20 +11,34 @@ import sys
 import logging
 import hashlib
 import platform
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Mapping
 from packaging.version import Version
 
 from xtc.itf.graph import Graph
 from xtc.itf.search import Strategy
 from xtc.graphs.xtc.graph import XTCGraph
+from xtc.graphs.xtc.operators import XTCOperTensor
 
 logger = logging.getLogger(__name__)
 
 DBEntry: TypeAlias = dict[str, Any]
 
 
+def validate_schedule_root(graph: Graph, root: str) -> None:
+    """Require a unique compute node name in the graph being scheduled."""
+    matches = [node for node in graph.nodes.values() if node.name == root]
+    if not root or len(matches) != 1:
+        raise ValueError(
+            f"expected exactly one graph node named {root!r}, found {len(matches)}"
+        )
+    if isinstance(matches[0].operator, XTCOperTensor):
+        raise ValueError(
+            f"schedule root {root!r} is a tensor initializer, not an operation"
+        )
+
+
 class ResultsDB(ABC):
-    VERSION = "v0.3"
+    VERSION = "v0.4"
 
     def __init__(
         self,
@@ -33,8 +47,9 @@ class ResultsDB(ABC):
         node_target: str = "native",
         node: str | None = None,
     ):
+        if db_version != self.VERSION:
+            raise ValueError(f"only results DB format {self.VERSION} is supported")
         self._db_file = db_file
-        self._version = [db_version]
         self._node = node
         self._node_target = node_target
 
@@ -51,6 +66,8 @@ class ResultsDB(ABC):
         threads: int = 1,
         backend: str | None = None,
         backend_kwargs: dict[str, Any] | None = None,
+        *,
+        operator_options: Mapping[str, Any] | None = None,
     ) -> Generator[DBEntry, None, None]:
         version = self.get_version()
         if self._node_target == "native":
@@ -61,7 +78,7 @@ class ResultsDB(ABC):
             )
             platform = self.get_node_platform(self._node, self._node_target)
         compiler = self.get_compiler(target, threads, backend, backend_kwargs)
-        operator = self.get_operator(graph)
+        operator = self.get_operator(graph, options=operator_options)
         logger.debug("MATCH: version: %s", version)
         logger.debug("MATCH: platform: %s", platform)
         logger.debug("MATCH: compiler: %s", compiler)
@@ -110,18 +127,29 @@ class ResultsDB(ABC):
         return [node, "Linux", target]
 
     @classmethod
-    def get_operator(cls, graph: Graph | str) -> list[Any]:
-        obj: Any
-        if not isinstance(graph, str):
+    def get_operator(
+        cls, graph: Graph | str, *, options: Mapping[str, Any] | None = None
+    ) -> list[Any]:
+        """Identify a tuning problem by its graph and operator options."""
+        opts = dict(options) if options is not None else {}
+        obj: dict[str, Any] | str
+        if isinstance(graph, str):
+            if "root" in opts:
+                raise ValueError(
+                    "a graph object is required to validate a schedule root"
+                )
+            obj = graph
+        else:
+            if "root" in opts:
+                root = opts["root"]
+                if not isinstance(root, str):
+                    raise ValueError("operator option 'root' must be a node name")
+                validate_schedule_root(graph, root)
             assert isinstance(graph, XTCGraph)
             obj = graph.to_dict()
-            if "name" in obj:
-                del obj["name"]
-        else:
-            obj = graph
-        digest = hashlib.sha1(json.dumps(obj).encode()).hexdigest()
-        operator = ["xtc.graph", digest, obj]
-        return operator
+            obj.pop("name", None)
+        digest = hashlib.sha1(json.dumps([obj, opts]).encode()).hexdigest()
+        return ["xtc.graph", digest, obj, opts]
 
     @classmethod
     def get_strategy(cls, strategy: Strategy | str) -> list[Any]:
@@ -139,6 +167,8 @@ class ResultsDB(ABC):
         backend: str | None = None,
         backend_kwargs: dict[str, Any] | None = None,
         allow_errors: bool = False,
+        *,
+        operator_options: Mapping[str, Any] | None = None,
     ) -> list[DBEntry]:
         results = []
         for log in self._default_match(
@@ -148,6 +178,7 @@ class ResultsDB(ABC):
             threads=threads,
             backend=backend,
             backend_kwargs=backend_kwargs,
+            operator_options=operator_options,
         ):
             if not allow_errors and log["results"][0] != 0:
                 continue
@@ -161,6 +192,8 @@ class ResultsDB(ABC):
         threads: int = 1,
         backend: str | None = None,
         backend_kwargs: dict[str, Any] | None = None,
+        *,
+        operator_options: Mapping[str, Any] | None = None,
     ) -> DBEntry | None:
         logs = self.get_results(
             graph,
@@ -169,6 +202,7 @@ class ResultsDB(ABC):
             backend,
             backend_kwargs,
             allow_errors=False,
+            operator_options=operator_options,
         )
         ordered = sorted(logs, key=lambda x: min(x["results"][1]))
         return ordered[0] if len(ordered) > 0 else None
@@ -184,6 +218,7 @@ def main():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--graph", required=True, type=str, help="graph yaml file")
+    parser.add_argument("--node", help="graph node to schedule (default: graph output)")
     parser.add_argument("--target", type=str, default=default_target, help="target")
     parser.add_argument(
         "--threads", type=int, default=default_threads, help="threads for target"
@@ -229,12 +264,20 @@ def main():
     with O.graph() as gb:
         gb.load(args.graph)
     graph = gb.graph
+    operator_options = {} if args.node is None else {"root": args.node}
+    if args.node is not None:
+        try:
+            validate_schedule_root(graph, args.node)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.dump:
         results = db.get_results(
             graph=graph,
             target=args.target,
             threads=args.threads,
+            backend=args.backend,
+            operator_options=operator_options,
         )
         num = len(results)
         for idx, entry in enumerate(results):
@@ -253,6 +296,8 @@ def main():
             graph=graph,
             target=args.target,
             threads=args.threads,
+            backend=args.backend,
+            operator_options=operator_options,
         )
         if log is not None:
             time = min(log["results"][1])
